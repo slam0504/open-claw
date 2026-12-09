@@ -1,60 +1,61 @@
-# OpenClaw 本機派工實驗
+# OpenClaw B2 自動化串接與驗收流程
 
-給想在 Apple Silicon Mac 上用 OpenClaw 派工、讓 Qwen 在本機推論的人參考。
+本倉庫收錄已定案並通過全套自動化驗收的 OpenClaw B2 實作流程、診斷工具、離線／端到端測試套件與驗收規格（核心目錄位於 [`2026-12-04_B2計畫/`](2026-12-04_B2計畫/)）。
 
-狀態：原機已通過單次隔離驗收；第二台 Mac 尚未驗證。
+## 驗證架構摘要
 
-## 預覽圖
+- **執行鏈路**：OpenClaw Gateway（Docker 隔離容器）→ Control UI（`webchat`）→ 官方 `/acp spawn claude --bind here` → Claude Code harness → 本機 Ollama（`qwen3.6:35b-mlx`）。
+- **主工作階段初始化（S2 方案）**：容器啟動並確認 Gateway 就緒後，以官方 `openclaw gateway call sessions.create --params '{"key":"agent:probe:main"}' --json` 初始化主工作階段，同時維持 UI 驅動嚴格的 `afterUser` 關聯防護。
+- **雙階段授權與資源隔離**：
+  - **R 階段（失敗路徑演練）**：`B2_R_AUTH`（5 檔雜湊鎖定），涵蓋 R0–R5、Gateway trajectory 匯出與全文核對（`R4-reply`）、刻意失敗與 7 步資源清理。
+  - **F 階段（Q4 v3 正式任務）**：獨立 `B2_F_AUTH`（`"stage": "F"`，8 檔雜湊鎖定），涵蓋 Q4 任務自動送件、C1–C7 格式與動態 440 字表檢查（`F階段/b2_fcheck.py`）、F3 證據匯出（Gateway trajectory、SQLite、Claude jsonl、程序樹、Gateway/Ollama log）、F4 Control UI `webchat` `/acp close` 程序回收（`F階段/b2_f4_close.mjs`）與 7 步零殘留清理。
 
-![使用者在 Mac 終端機確認後，OpenClaw 與 Claude ACP 在隔離容器內派工，由本機 Qwen 推論，最後驗證、清理並發布結果](docs/architecture.png)
+## 目錄結構
 
-OpenClaw 負責派工，Claude Agent ACP 提供代理工作流程，Qwen 負責推論。這次試行沒有把模型請求交給付費雲端模型。
-
-## 功能
-
-- **本機派工：** 在一台已備妥的 Mac 上，完成一筆只使用虛構資料的固定任務。
-- **隔離執行：** 每次由操作者在終端機確認；工作在兩個隔離容器和 Mac 原生推論程序中完成。
-- **驗證成果：** 程式核對本次回傳、撤銷臨時身分、確認清理及讀回成果後，才回報 `published`。
-
-[查看 Phase 1 實測結果](docs/phase1-results.md)。尚未驗證第二台乾淨 Mac、真實資料、常駐服務、多人使用或對外介面。
-
-## 使用技術
-
-| 元件 | 用途 |
-| --- | --- |
-| OpenClaw Gateway | 接收並派發固定任務 |
-| Claude Agent ACP（ACP v1） | 執行代理工作流程，不是這次試行的推論模型 |
-| OrbStack | 在 Mac 上執行兩個隔離容器 |
-| llama.cpp 和 Qwen3.6 | 在 Mac 上原生推論 |
-
-## 安裝與執行
-
-這個 repo 提供驗收資料、建置流程及可執行的唯讀預檢。**尚未提供可直接安裝的新機套件。**
-
-```sh
-bash scripts/preflight.sh
+```text
+2026-12-04_B2計畫/
+├── b2.sh                         # B2 R / F 主執行腳本（含 R0–R5、F0–F5 與 7 步清理）
+├── b2_tools.py                   # 授權檢核、帳冊管理、正規化比對、遮蔽與 token 掃描工具
+├── 清理保護最小測試/
+│   └── b2_cleanup_lib.zsh        # 共用 trap／程序群組／埠／容器清理保護函式庫與測試
+├── ui-driver/
+│   ├── b2_ui_driver.mjs          # Playwright Control UI 驅動程式（spawn、送件、讀回、token 檢查）
+│   ├── fake-ui/fake_gateway.mjs  # 離線假 Gateway（供 driver／probe／b2／e2e 測試共用）
+│   └── run_driver_tests.py       # UI 驅動自動化測試套件（64 項）
+├── F階段/
+│   ├── b2_fcheck.py              # C1–C7 格式與 Q4 動態 440 字表檢查器
+│   ├── b2_f4_close.mjs           # F4 Control UI webchat `/acp close` 驅動
+│   └── tests/                    # `test_fcheck.py`（33 項）與 `test_f4_close.py`（8 項）
+├── b2離線測試/                   # `b2.sh` 與 `b2_tools.py` 離線情境測試（127 項 + 變異驗證）
+├── 端到端離線測試/               # R→F 全串接與失敗路徑離線 E2E 測試（6 情境 / 85 檢查）
+├── 診斷/                         # 首則使用者訊息保存診斷 v3 工具、判讀器與離線測試
+├── 驗收/
+│   ├── run_all_offline.sh        # 一鍵 14 套離線全回歸腳本（支援 `--compare` 一致性比對）
+│   ├── check_clean_env.py        # 殘留程序／連接埠／容器與受保護資源比對工具
+│   ├── check_diag_runs.py        # 診斷 v3 批次驗收器
+│   ├── check_r_run.py            # 真實 R 演練獨立重驗腳本
+│   ├── check_f_run.py            # 真實 F 任務獨立重驗腳本
+│   ├── check_all_ac.py           # AC-1–AC-6 全案驗收矩陣檢查腳本
+│   └── tests/                    # 各驗收工具單元測試
+├── B2_計畫草案.md                # B2 整體計畫規格
+├── B2_階段二修訂設計.md          # S2 主工作階段初始化與 F 獨立授權修訂設計
+├── R3自動化_設計草案.md          # Control UI 自動化設計規格
+├── 診斷計畫_首則使用者訊息保存_v3.md
+├── Q4_第一筆任務草稿.md          # F 階段正式任務規格（v3，含固定 440 字表）
+└── B2_F驗收報告.md               # 真實 F 正式任務驗收報告（自動化全項通過＋人工驗收通過）
 ```
 
-[腳本使用說明與驗收限制](docs/scripts.md)。`run-smoke-test.sh` 是驗收入口，目前欠缺經核准的新機套件，會回報阻擋，不會啟動或假報通過。
+## 快速執行離線全回歸
 
-要在自己的 Mac 上評估：
+前置需求：macOS、Python 3.15（含 `compression.zstd`，建議將 `/opt/homebrew/bin` 置於 `PATH` 最前）、Node.js 24+、Google Chrome，並於 `2026-12-04_B2計畫/ui-driver/` 安裝依賴（`npm ci`）。
 
-1. 從[環境盤點與建置流程](docs/macos-runbook.md)開始，確認 Apple Silicon、記憶體、磁碟和本機引擎。實測版本與限制也記在這份文件。
-2. 規劃目標機專用的設定與封存；不要複製原機的帳冊、憑證或啟動指令。
-3. 等新機版本備妥並完成唯讀預檢後，再由本人於終端機啟動一次虛構驗收。
+```zsh
+export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+export PYTHONDONTWRITEBYTECODE=1
 
-### 給 Codex 的部署 Skill
+# 一鍵執行全部 14 套語法、單元、驅動、離線與端到端測試
+zsh 2026-12-04_B2計畫/驗收/run_all_offline.sh
 
-本 repo 收錄 [可重現的本機部署與驗收 Skill](.agents/skills/verified-local-deployment/SKILL.md)。在 Codex 可用 `$verified-local-deployment` 呼叫，用於接續部署、做唯讀預檢、區分實測與模擬，及交接待辦。Skill 不會替代安裝套件或實機啟動核准。
-
-## 資料夾結構
-
-- [`docs/phase1-results.md`](docs/phase1-results.md)：原機實測、證據與已知限制。
-- [`docs/macos-runbook.md`](docs/macos-runbook.md)：環境盤點、建置、驗收、回復與可交給 AI 的提示詞。
-- [`docs/architecture.png`](docs/architecture.png)：本機派工與驗收流程圖。
-- [`scripts/`](scripts)：預檢和驗收入口。
-- [`tests/`](tests)：離線測試。
-
-## 授權
-
-本 repo 附有 [MIT License](LICENSE)。第三方元件各自適用其授權；原機實測組合不等於完整開源、商業零成本或原廠支援的方案。
+# 執行驗收工具單元測試
+python3 -I -B -m unittest discover -s 2026-12-04_B2計畫/驗收/tests -p 'test_*.py' -v
+```

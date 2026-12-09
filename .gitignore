@@ -1,0 +1,53 @@
+# macOS / Editor / Python / Node caches
+.DS_Store
+__pycache__/
+*.py[cod]
+node_modules/
+
+# Local scratch, runtime evidence, and agent state
+/.scratch/
+/.agent/
+/.claude/
+/.remember/
+
+# Historical pre-B2 experiments & dots archives (local only)
+/2026-11-19_*
+/2026-11-20_*
+/2026-11-21_*
+/2026-11-22_*
+/2026-11-23_*
+/2026-11-26_Ollama-0.40.18_MLX驗收.md
+/2026-12-04_ACPX小實驗/
+/2026-12-04_第一階段推進_B1_A1_A2/
+/2026-12-05_待辦_主agent連線與自動派工.md
+/phase3a/
+/phase3b/
+/phase3c/
+/phase3d/
+/phase3e/
+/TASK*.md
+/先唯讀
+/固定虛構核對卡_*/
+/審查報告_dots*
+/已結案測試報告/
+
+# Large binary archives
+*.tar
+*.tgz
+*.tar.gz
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# B2 runtime test outputs, previous backups, old drafts, and one-off local auth files
+2026-12-04_B2計畫/**/results.json
+2026-12-04_B2計畫/**/probe_results.json
+2026-12-04_B2計畫/.b2_cleanup_lib.prev.zsh
+2026-12-04_B2計畫/.results.prev.json
+2026-12-04_B2計畫/清理保護最小測試/runs/
+2026-12-04_B2計畫/清理保護最小測試/zsh行為探測/
+2026-12-04_B2計畫/診斷計畫_首則使用者訊息保存_v1.md
+2026-12-04_B2計畫/診斷計畫_首則使用者訊息保存_v2.md
+2026-12-04_B2計畫/診斷/啟動核准.json
+2026-12-04_B2計畫/批次授權_申請*.json
+2026-12-04_B2計畫/批次授權_申請書_*.md

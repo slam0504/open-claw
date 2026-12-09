@@ -1,0 +1,4 @@
+#!/bin/sh
+# 防線：測試的 PATH 最前面放這個；任何以裸名稱呼叫 docker／ollama 都會被記錄並失敗（b2_diag.sh 只用 $D／$OLLAMA 的完整路徑）
+echo "$0 $*" >> "${SHIM_LOG:-/dev/null}"
+exit 97

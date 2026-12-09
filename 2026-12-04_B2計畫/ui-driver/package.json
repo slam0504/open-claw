@@ -1,0 +1,11 @@
+{
+  "name": "b2-ui-driver",
+  "version": "0.0.0",
+  "private": true,
+  "description": "B2 R3 送件自動化：以 playwright-core 操作本機 Google Chrome（無視窗）",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "dependencies": {
+    "playwright-core": "1.65.2"
+  }
+}
