@@ -25,11 +25,13 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 DIAG = HERE.parent
+REPO_ROOT = DIAG.parents[1]
 NODE = '/opt/homebrew/bin/node'
 CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
 PROBE = DIAG / 'b2_diag_probe.mjs'
 FAKE = DIAG.parent / 'ui-driver' / 'fake-ui' / 'fake_gateway.mjs'
-SCRATCH = Path('/Users/eason/playground/project/open-claw/.scratch/b2-diag-dev/probe')
+# @bdd-scenario: UC-6
+SCRATCH = REPO_ROOT / '.scratch' / 'b2-diag-dev' / 'probe'
 SPAWN_TEXT = '/acp spawn claude --bind here'
 
 MSG_KEYS = ['id', 'kind', 'pressed', 'press_at_ms', 'before_assistant_count', 'before_spawned_count', 'text', 'samples', 'c1_at_ms', 'c2_at_ms',

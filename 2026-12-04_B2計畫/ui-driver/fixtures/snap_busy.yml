@@ -1,0 +1,33 @@
+- generic:
+  - main:
+    - region "聊天":
+      - log "聊天":
+        - status
+        - generic:
+          - paragraph: /acp spawn claude --bind here
+          - img "gateway-owner": G
+        - generic:
+          - img "Assistant"
+          - paragraph:
+            - text: ✅ Spawned ACP session
+            - link "agent:probe:acp:00000000-0000-0000-0000-000000000001":
+              - /url: /chat/probe/acp/00000000-0000-0000-0000-000000000001
+            - text: (persistent, backend acpx). Bound this conversation to
+            - link "agent:probe:acp:00000000-0000-0000-0000-000000000001":
+              - /url: /chat/probe/acp/00000000-0000-0000-0000-000000000001
+            - text: .
+        - generic:
+          - paragraph: 請整理以下三點。
+          - img "gateway-owner": G
+        - status:
+          - generic: 處理中… 5 秒
+      - generic:
+        - generic:
+          - textbox "對話輸入框" [active]:
+            - /placeholder: 傳送訊息給 Assistant
+          - status: Assistant 正在處理...
+        - generic:
+          - button "新增附件"
+          - button "開始語音輸入"
+          - button "停止產生"
+  - status: 已連線

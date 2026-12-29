@@ -1,0 +1,15 @@
+- generic:
+  - main:
+    - region "聊天":
+      - log "聊天":
+        - status
+      - generic:
+        - generic:
+          - textbox "對話輸入框":
+            - /placeholder: 傳送訊息給 Assistant
+          - status
+        - generic:
+          - button "新增附件"
+          - button "開始語音輸入"
+          - button "請輸入要傳送的訊息。" [disabled]
+  - status: 已連線

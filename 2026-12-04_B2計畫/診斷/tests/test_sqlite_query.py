@@ -22,6 +22,7 @@ HERE = Path(__file__).resolve().parent
 QUERY_JS = Path(os.environ.get("B2_TEST_QUERY_JS") or HERE.parent / "sqlite_query.mjs")
 REPO = HERE.parents[2]
 SCHEMA_DB = REPO / ".scratch" / "b2-diag-dev" / "schema-copy" / "openclaw-agent.sqlite"
+FIXTURE_SCHEMA_SQL = HERE / "fixtures" / "sqlite_schema.sql"
 SCRATCH_ROOT = REPO / ".scratch" / "b2-diag-dev" / "sqlite-judge"
 NODE = "/opt/homebrew/bin/node" if os.path.exists("/opt/homebrew/bin/node") else shutil.which("node")
 
@@ -41,22 +42,31 @@ NAV_JSON = json.dumps({
 MEASURED = {}
 
 
+def _extract_schema_sql_from_con(con, tables=TABLES):
+    out = []
+    for t in tables:
+        row = con.execute("select sql from sqlite_master where type='table' and name=?", (t,)).fetchone()
+        if not row:
+            raise RuntimeError(f"資料表不存在：{t}")
+        out.append(row[0])
+        for (s,) in con.execute(
+            "select sql from sqlite_master where type='index' and tbl_name=? and sql is not null order by name", (t,)
+        ):
+            out.append(s)
+    return out
+
+
+# @bdd-scenario: UC-6
 def schema_sql(tables=TABLES):
-    """從真實資料庫副本讀出建表與索引敘述。"""
-    if not SCHEMA_DB.exists():
-        raise RuntimeError(f"找不到真實資料表結構的副本：{SCHEMA_DB}")
-    src = sqlite3.connect(f"file:{SCHEMA_DB}?mode=ro", uri=True)
+    """從專案內公開 DDL 夾具讀出建表與索引敘述（不依賴 .scratch/）。"""
+    if not FIXTURE_SCHEMA_SQL.exists():
+        raise RuntimeError(f"找不到公開 DDL 夾具：{FIXTURE_SCHEMA_SQL}")
+    con = sqlite3.connect(":memory:")
     try:
-        out = []
-        for t in tables:
-            out.append(src.execute("select sql from sqlite_master where type='table' and name=?", (t,)).fetchone()[0])
-            for (s,) in src.execute(
-                "select sql from sqlite_master where type='index' and tbl_name=? and sql is not null", (t,)
-            ):
-                out.append(s)
-        return out
+        con.executescript(FIXTURE_SCHEMA_SQL.read_text(encoding="utf-8"))
+        return _extract_schema_sql_from_con(con, tables)
     finally:
-        src.close()
+        con.close()
 
 
 def make_db(path, tables=TABLES):
@@ -152,6 +162,18 @@ class TestBasics(SqliteQueryTestBase):
         self.assertTrue(NODE and os.path.exists(NODE))
         v = subprocess.run([NODE, "--version"], capture_output=True, text=True).stdout.strip()
         print(f"\n[環境] node={v} python={sys.version.split()[0]}")
+
+    # @bdd-scenario: UC-6
+    def test_公開schema夾具與真實schema副本一致(self):
+        if not SCHEMA_DB.exists():
+            self.skipTest("未驗證：本機缺 .scratch 歷史資料庫結構原件")
+        src = sqlite3.connect(f"file:{SCHEMA_DB}?mode=ro", uri=True)
+        try:
+            real_ddl = _extract_schema_sql_from_con(src, TABLES)
+        finally:
+            src.close()
+        fixture_ddl = schema_sql(TABLES)
+        self.assertEqual(fixture_ddl, real_ddl)
 
     def test_query_正常輸出格式與篩選(self):
         db = self.new_db("basic.sqlite")

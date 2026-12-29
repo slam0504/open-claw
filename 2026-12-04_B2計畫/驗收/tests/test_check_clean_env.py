@@ -28,6 +28,7 @@ SCRIPT_PATH = ACCEPT_DIR / "check_clean_env.py"
 EXPECTED_IMAGE = "sha256:dd75e85458cd582fedf4f4adee03c9fab86e5024e36c5cc57085725867ab7442"
 EXPECTED_BATCH03_SHA = "9186a358bded624374d9cee3ba16cb01c283df9c2646ac09d1c1c01acf8ec2a8"
 REAL_BATCH03_LEDGER = REPO_ROOT / ".scratch" / "b2" / "batches" / "b2r-batch-20261206-03" / "ledger.jsonl"
+SYNTHETIC_LEDGER = HERE / "fixtures" / "synthetic_ledger.jsonl"
 
 REQUIRED_APPROVAL_FILES = [
     "診斷/b2_diag.sh",
@@ -88,7 +89,7 @@ def make_clean_state(root="/fake/open-claw"):
         "procs": [],
         "procs_error": None,
         "ps_lines": [
-            "100 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/eason/Library/Application Support/Google/Chrome",
+            "100 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/fake/home/Library/Application Support/Google/Chrome",
             "200 /usr/sbin/syslogd",
         ],
         "ps_error": None,
@@ -561,7 +562,7 @@ class TestCleanSubcommand(unittest.TestCase):
         minimal = {
             "root": "/fake/open-claw",
             "procs": [],
-            "ps_lines": ["123 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/Users/eason/other"],
+            "ps_lines": ["123 /Applications/Google Chrome.app/Contents/MacOS/Google Chrome --user-data-dir=/fake/home/other"],
             "listening_ports": {"11439": [], "18960": []},
             "docker_containers": ["flamboyant_cerf"],
         }
@@ -608,14 +609,31 @@ class TestCleanSubcommand(unittest.TestCase):
         self.assertTrue(any("leftover_gw" in p for p in data["problems"]), f"problems={data['problems']}")
 
 
+def _tree_sha256(root: pathlib.Path) -> tuple[str, int]:
+    entries = []
+    file_count = 0
+    for dp, dns, fns in os.walk(root):
+        for name in dns + fns:
+            full = pathlib.Path(dp) / name
+            rel = full.relative_to(root).as_posix()
+            if full.is_symlink():
+                entries.append((rel, "L", sha256_bytes(os.readlink(full).encode("utf-8"))))
+            elif full.is_file():
+                entries.append((rel, "F", sha256_bytes(full.read_bytes())))
+                file_count += 1
+            elif full.is_dir():
+                entries.append((rel, "D", ""))
+    h = hashlib.sha256()
+    for rel, kind, digest in sorted(entries, key=lambda item: (item[0].encode("utf-8"), item[1])):
+        h.update(kind.encode("ascii") + b"\0" + rel.encode("utf-8") + b"\0" + digest.encode("ascii") + b"\n")
+    return h.hexdigest(), file_count
+
+
+# @bdd-scenario: UC-6
 class TestProtectedSubcommands(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # Strictly read-only read of the real -03 ledger so we test the real hardcoded SHA-256 enforcement.
-        cls.batch03_bytes = REAL_BATCH03_LEDGER.read_bytes()
-        assert sha256_bytes(cls.batch03_bytes) == EXPECTED_BATCH03_SHA, (
-            f"Unexpected real -03 ledger hash: {sha256_bytes(cls.batch03_bytes)}"
-        )
+        cls.synthetic_ledger_bytes = SYNTHETIC_LEDGER.read_bytes()
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -635,9 +653,52 @@ class TestProtectedSubcommands(unittest.TestCase):
 
         b03 = self.root / ".scratch" / "b2" / "batches" / "b2r-batch-20261206-03" / "ledger.jsonl"
         b03.parent.mkdir(parents=True)
-        b03.write_bytes(self.batch03_bytes)
+        b03.write_bytes(self.synthetic_ledger_bytes)
 
         self.baseline = self.tmp / "baseline.json"
+
+    def _require_real_batch03_ledger(self) -> bytes:
+        if not REAL_BATCH03_LEDGER.is_file():
+            self.skipTest("未驗證：本機缺 .scratch 歷史帳冊原件")
+        data = REAL_BATCH03_LEDGER.read_bytes()
+        self.assertEqual(
+            sha256_bytes(data),
+            EXPECTED_BATCH03_SHA,
+            f"Unexpected real -03 ledger hash: {sha256_bytes(data)}",
+        )
+        return data
+
+    def _write_synthetic_baseline(self, path: pathlib.Path | None = None) -> pathlib.Path:
+        out = path or self.baseline
+        runs_data = {}
+        for run_name in PROTECTED_RUNS:
+            rel_path = f".scratch/b2/runs/{run_name}"
+            digest, file_count = _tree_sha256(self.root / rel_path)
+            runs_data[run_name] = {
+                "rel_path": rel_path,
+                "tree_sha256": digest,
+                "file_count": file_count,
+            }
+        b02_path = self.root / ".scratch" / "b2" / "batches" / "b2r-batch-20261206-02" / "ledger.jsonl"
+        baseline = {
+            "schema": "b2-protected-baseline-v1",
+            "created_at": "2026-01-01T00:00:00+08:00",
+            "root": str(self.root),
+            "container": {"name": "flamboyant_cerf", "id": SAMPLE_CONTAINER_ID},
+            "runs": runs_data,
+            "ledgers": {
+                "b2r-batch-20261206-02": {
+                    "rel_path": ".scratch/b2/batches/b2r-batch-20261206-02/ledger.jsonl",
+                    "sha256": sha256_bytes(b02_path.read_bytes()),
+                },
+                "b2r-batch-20261206-03": {
+                    "rel_path": ".scratch/b2/batches/b2r-batch-20261206-03/ledger.jsonl",
+                    "sha256": EXPECTED_BATCH03_SHA,
+                },
+            },
+        }
+        out.write_text(json.dumps(baseline, ensure_ascii=False, indent=2), encoding="utf-8")
+        return out
 
     def make_fake_docker(self, container_id=SAMPLE_CONTAINER_ID, exit_code=0, name="fake_docker.sh"):
         p = self.tmp / name
@@ -655,7 +716,11 @@ class TestProtectedSubcommands(unittest.TestCase):
         p.chmod(p.stat().st_mode | stat.S_IXUSR)
         return p
 
+    # @bdd-scenario: UC-6
     def test_snapshot_and_protected_pass_and_deterministic_with_skip_docker(self):
+        real_bytes = self._require_real_batch03_ledger()
+        b03 = self.root / ".scratch" / "b2" / "batches" / "b2r-batch-20261206-03" / "ledger.jsonl"
+        b03.write_bytes(real_bytes)
         rc1, data1, stderr1 = run_cli(
             "snapshot-protected",
             "--out",
@@ -708,7 +773,11 @@ class TestProtectedSubcommands(unittest.TestCase):
         self.assertTrue(data_p["ok"])
         self.assertEqual(data_p["diffs"], [])
 
+    # @bdd-scenario: UC-6
     def test_snapshot_and_protected_pass_with_fake_docker_bin(self):
+        real_bytes = self._require_real_batch03_ledger()
+        b03 = self.root / ".scratch" / "b2" / "batches" / "b2r-batch-20261206-03" / "ledger.jsonl"
+        b03.write_bytes(real_bytes)
         docker_bin = self.make_fake_docker(SAMPLE_CONTAINER_ID, 0)
         rc, data, stderr = run_cli(
             "snapshot-protected",
@@ -734,8 +803,9 @@ class TestProtectedSubcommands(unittest.TestCase):
         self.assertEqual(rc_p, 0, f"stderr={stderr_p} data={data_p}")
         self.assertTrue(data_p["ok"])
 
+    # @bdd-scenario: UC-6
     def test_snapshot_fails_on_wrong_batch03_hash_or_missing_run_or_bad_docker(self):
-        # Wrong -03 hash -> must fail and NOT write baseline
+        # Wrong -03 hash (synthetic ledger) -> must fail and NOT write baseline
         b03 = self.root / ".scratch" / "b2" / "batches" / "b2r-batch-20261206-03" / "ledger.jsonl"
         b03.write_text("tampered\n", encoding="utf-8")
         rc, data, _ = run_cli(
@@ -751,9 +821,10 @@ class TestProtectedSubcommands(unittest.TestCase):
         self.assertEqual(rc, 1)
         self.assertFalse(data["ok"])
         self.assertFalse(self.baseline.exists())
+        self.assertTrue(any("SHA-256 不符硬性基準" in p for p in data["problems"]), data["problems"])
 
-        # Restore -03, test skip-docker without container-id
-        b03.write_bytes(self.batch03_bytes)
+        # Restore synthetic ledger, test skip-docker without container-id
+        b03.write_bytes(self.synthetic_ledger_bytes)
         rc, data, _ = run_cli(
             "snapshot-protected",
             "--out",
@@ -764,6 +835,7 @@ class TestProtectedSubcommands(unittest.TestCase):
         )
         self.assertEqual(rc, 1)
         self.assertFalse(data["ok"])
+        self.assertTrue(any("--container-id" in p for p in data["problems"]), data["problems"])
 
         # Fake docker failing
         bad_docker = self.make_fake_docker(exit_code=1, name="bad_docker.sh")
@@ -778,6 +850,7 @@ class TestProtectedSubcommands(unittest.TestCase):
         )
         self.assertEqual(rc, 1)
         self.assertFalse(data["ok"])
+        self.assertTrue(any("docker inspect" in p for p in data["problems"]), data["problems"])
 
         # Missing one run dir
         missing_run = self.root / ".scratch" / "b2" / "runs" / PROTECTED_RUNS[0]
@@ -796,19 +869,10 @@ class TestProtectedSubcommands(unittest.TestCase):
         )
         self.assertEqual(rc, 1)
         self.assertFalse(data["ok"])
+        self.assertTrue(any(PROTECTED_RUNS[0] in p for p in data["problems"]), data["problems"])
 
     def _create_baseline(self):
-        rc, _, stderr = run_cli(
-            "snapshot-protected",
-            "--out",
-            str(self.baseline),
-            "--root",
-            str(self.root),
-            "--skip-docker",
-            "--container-id",
-            SAMPLE_CONTAINER_ID,
-        )
-        self.assertEqual(rc, 0, stderr)
+        self._write_synthetic_baseline()
 
     def test_protected_detects_run_file_modified_added_or_deleted(self):
         self._create_baseline()

@@ -1,0 +1,45 @@
+- generic:
+  - main:
+    - region "聊天":
+      - log "聊天":
+        - status: "Session ids resolved. acpx session id: 00000000-0000-0000-0000-000000000001 acpx record id: agent:probe:acp:00000000-0000-0000-0000-000000000001"
+        - generic:
+          - paragraph: /acp spawn claude --bind here
+          - img "gateway-owner": G
+        - generic:
+          - img "Assistant"
+          - paragraph:
+            - text: ✅ Spawned ACP session
+            - link "agent:probe:acp:00000000-0000-0000-0000-000000000001":
+              - /url: /chat/probe/acp/00000000-0000-0000-0000-000000000001
+            - text: (persistent, backend acpx). Bound this conversation to
+            - link "agent:probe:acp:00000000-0000-0000-0000-000000000001":
+              - /url: /chat/probe/acp/00000000-0000-0000-0000-000000000001
+            - text: .
+        - generic:
+          - paragraph: 請整理以下三點。
+          - img "gateway-owner": G
+        - generic:
+          - img "Assistant"
+          - generic:
+            - generic:
+              - list:
+                - listitem: 第一點。
+                - listitem: 第二點。
+                - listitem: 第三點。
+              - paragraph:
+                - text: "⚙️ Session ids resolved. acpx session id: 00000000-0000-0000-0000-000000000001 acpx record id:"
+                - link "agent:probe:acp:00000000-0000-0000-0000-000000000001":
+                  - /url: /chat/probe/acp/00000000-0000-0000-0000-000000000001
+            - status:
+              - generic: 已完成，耗時 12 秒
+      - generic:
+        - generic:
+          - textbox "對話輸入框":
+            - /placeholder: 傳送訊息給 Assistant
+          - status
+        - generic:
+          - button "新增附件"
+          - button "開始語音輸入"
+          - button "請輸入要傳送的訊息。" [disabled]
+  - status: 已連線

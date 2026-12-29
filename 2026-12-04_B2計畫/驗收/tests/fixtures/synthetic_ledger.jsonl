@@ -1,0 +1,2 @@
+{"event": "start", "run_id": "R-SYNTHETIC-000001", "at": "2026-01-01T00:00:00+08:00", "auth_sha256": "0000000000000000000000000000000000000000000000000000000000000001", "env_id": "synthetic00000001", "executor": "synthetic", "seq": 1}
+{"event": "end", "run_id": "R-SYNTHETIC-000001", "at": "2026-01-01T00:01:00+08:00", "orig": 1, "final": 1, "cleanup_failed": 0, "ui_exit": 0, "verdict": "通過", "stop_batch": null}
