@@ -813,16 +813,26 @@ def check_turn(*raw_args):
                 if expected_model is not None:
                     end_model = msg.get("model")
                     end_missing = not isinstance(end_model, str) or not end_model.strip()
+                    non_end_invalid = [
+                        o_part["message"].get("model")
+                        for n_part, o_part in parts
+                        if n_part != end[0]
+                        and "model" in o_part["message"]
+                        and o_part["message"].get("model") is not None
+                        and (not isinstance(o_part["message"].get("model"), str) or not o_part["message"].get("model").strip())
+                    ]
                     part_models = [
                         o_part["message"].get("model")
                         for _, o_part in parts
-                        if o_part["message"].get("model") is not None
-                        and (not isinstance(o_part["message"].get("model"), str) or o_part["message"].get("model").strip() != "")
+                        if isinstance(o_part["message"].get("model"), str) and o_part["message"].get("model").strip()
                     ]
-                    distinct_models = sorted({str(m) for m in part_models})
-                    if len(distinct_models) > 1:
+                    distinct_models = sorted(set(part_models))
+                    if len(distinct_models) > 1 or non_end_invalid:
                         res["model_check"] = "conflict"
-                        problems.append(f"同 message.id 片段的 model 彼此矛盾：{distinct_models}")
+                        if len(distinct_models) > 1:
+                            problems.append(f"同 message.id 片段的 model 彼此矛盾：{distinct_models}")
+                        if non_end_invalid:
+                            problems.append(f"同 message.id 片段宣告無效或空白 model：{non_end_invalid!r}")
                         if end_missing:
                             problems.append("end_turn 訊息缺少 model")
                     elif end_missing:

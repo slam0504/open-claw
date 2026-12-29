@@ -644,6 +644,18 @@ def sc_v8_check_turn():
     c("--expected-model 反例（同 message.id 片段模型矛盾）：exit 1、model_check=conflict 且 problems 指出彼此矛盾",
       rc == 1 and j["ok"] is False and j["model_check"] == "conflict" and "彼此矛盾" in probs(j))
 
+    rows = turn_rows(reply=REPLY_UI)
+    rows[4]["message"]["model"] = ""
+    rc, j = run_turn(work, "expected_model_part_empty", rows, ui=REPLY_UI, extra=("--expected-model", MODEL8))
+    c("--expected-model 反例（同 message.id 片段宣告空字串 model）：exit 1、model_check=conflict 且 problems 指出無效或空白 model",
+      rc == 1 and j["ok"] is False and j["model_check"] == "conflict" and "無效或空白 model" in probs(j))
+
+    rows = turn_rows(reply=REPLY_UI)
+    rows[4]["message"]["model"] = "   "
+    rc, j = run_turn(work, "expected_model_part_whitespace", rows, ui=REPLY_UI, extra=("--expected-model", MODEL8))
+    c("--expected-model 反例（同 message.id 片段宣告純空白 model）：exit 1、model_check=conflict 且 problems 指出無效或空白 model",
+      rc == 1 and j["ok"] is False and j["model_check"] == "conflict" and "無效或空白 model" in probs(j))
+
     rc, _, _, err = tool("check-turn", work / "basic" / f"{SID}.jsonl", SID, NONCE8, work / "basic" / "task.txt", work / "basic" / "ui_reply.txt", "--expected-model", "")
     c("--expected-model 空字串參數：結束碼 2", rc == 2 and "不可為空" in err)
 
