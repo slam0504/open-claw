@@ -542,6 +542,62 @@ def _validate_ollama_log(ollama_path: pathlib.Path, problems: list[str]) -> dict
     return detail
 
 
+def _run_check_turn(
+    session_jsonl: pathlib.Path,
+    session_id: str,
+    task_txt: pathlib.Path,
+    reply_txt: pathlib.Path,
+    b2_tools,
+    display_label: str,
+    problems: list[str],
+) -> None:
+    """呼叫 b2_tools.check_turn（含 --expected-model 與 --task-sha256）重驗單一 JSONL 工作階段紀錄。"""
+    buf = io.StringIO()
+    err_buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err_buf):
+            rc = b2_tools.check_turn(
+                str(session_jsonl),
+                session_id,
+                "-",
+                str(task_txt),
+                str(reply_txt),
+                "--match-task-file",
+                str(task_txt),
+                "--task-sha256",
+                Q4_TASK_SHA256,
+                "--expected-model",
+                EXPECTED_MODEL,
+            )
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"獨立重跑 {display_label} check-turn 發生例外：{exc}")
+        return
+
+    out = buf.getvalue().strip()
+    try:
+        turn_obj = json.loads(out) if out else {}
+    except ValueError:
+        turn_obj = {}
+    if (
+        rc != 0
+        or not isinstance(turn_obj, dict)
+        or turn_obj.get("ok") is not True
+        or turn_obj.get("model_check") != "ok"
+        or turn_obj.get("problems") != []
+    ):
+        err_msg = err_buf.getvalue().strip()
+        detail_msg = (
+            turn_obj.get("problems")
+            if isinstance(turn_obj, dict) and turn_obj.get("problems")
+            else (out[:240] or err_msg[:240])
+        )
+        problems.append(
+            f"獨立重驗 {display_label} check-turn 未通過"
+            f"（rc={rc}, model_check={turn_obj.get('model_check') if isinstance(turn_obj, dict) else None!r}, "
+            f"model={turn_obj.get('model') if isinstance(turn_obj, dict) else None!r}）：{detail_msg}"
+        )
+
+
 def _validate_f2_session(
     ev_dir: pathlib.Path,
     session_id: str,
@@ -589,50 +645,15 @@ def _validate_f2_session(
             )
             return
 
-    buf = io.StringIO()
-    err_buf = io.StringIO()
-    try:
-        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err_buf):
-            rc = b2_tools.check_turn(
-                str(session_jsonl),
-                session_id,
-                "-",
-                str(task_txt),
-                str(reply_txt),
-                "--match-task-file",
-                str(task_txt),
-                "--task-sha256",
-                Q4_TASK_SHA256,
-                "--expected-model",
-                EXPECTED_MODEL,
-            )
-    except Exception as exc:  # noqa: BLE001
-        problems.append(f"獨立重跑 check-turn 發生例外：{exc}")
-        return
-
-    out = buf.getvalue().strip()
-    try:
-        turn_obj = json.loads(out) if out else {}
-    except ValueError:
-        turn_obj = {}
-    if (
-        rc != 0
-        or not isinstance(turn_obj, dict)
-        or turn_obj.get("ok") is not True
-        or turn_obj.get("model_check") != "ok"
-        or turn_obj.get("problems") != []
-    ):
-        err_msg = err_buf.getvalue().strip()
-        detail_msg = (
-            turn_obj.get("problems")
-            if isinstance(turn_obj, dict) and turn_obj.get("problems")
-            else (out[:240] or err_msg[:240])
-        )
-        problems.append(
-            f"獨立重驗 evidence/F2-session/{active_attempt.name}/{session_jsonl.name} check-turn 未通過"
-            f"（rc={rc}, model_check={turn_obj.get('model_check') if isinstance(turn_obj, dict) else None!r}, "
-            f"model={turn_obj.get('model') if isinstance(turn_obj, dict) else None!r}）：{detail_msg}"
-        )
+    _run_check_turn(
+        session_jsonl,
+        session_id,
+        task_txt,
+        reply_txt,
+        b2_tools,
+        f"evidence/F2-session/{active_attempt.name}/{session_jsonl.name}",
+        problems,
+    )
 
 
 def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> tuple[bool, dict]:
@@ -786,9 +807,25 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> t
                     problems.append(f"evidence/F3/m3-claude-jsonl 任務與工作階段核對未通過：{m3_probs}")
                 elif session_id:
                     hits = m3_res.get("hits") or []
-                    if not any(pathlib.Path(h).name == f"{session_id}.jsonl" for h in hits):
+                    matched_hits = [h for h in hits if pathlib.Path(h).name == f"{session_id}.jsonl"]
+                    if not matched_hits:
                         problems.append(
                             f"evidence/F3/m3-claude-jsonl 命中的工作階段檔 {hits!r} 未對應 sessionId {session_id!r}"
+                        )
+                    elif len(matched_hits) > 1:
+                        problems.append(
+                            f"evidence/F3/m3-claude-jsonl 命中多份同名工作階段檔：{matched_hits!r}"
+                        )
+                    elif reply_ready:
+                        rel_hit = matched_hits[0]
+                        _run_check_turn(
+                            m3_dir / rel_hit,
+                            session_id,
+                            task_txt,
+                            reply_txt,
+                            b2_tools,
+                            f"evidence/F3/m3-claude-jsonl/{rel_hit}",
+                            problems,
                         )
 
     for fn in ("process-tree.txt", "gateway.log"):

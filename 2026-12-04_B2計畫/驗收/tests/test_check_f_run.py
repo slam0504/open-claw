@@ -1069,6 +1069,58 @@ class TestCheckFRun(unittest.TestCase):
                 )
 
     # @bdd-scenario: UC-2
+    def test_uc2_m3_claude_jsonl_user_only_without_assistant_reply_fails(self):
+        sub = self.tmp / "uc2-m3-user-only"
+        run_dir, batch_dir = create_valid_fixture(sub)
+        ui_res = json.loads((run_dir / "evidence" / "F2-ui" / "result.json").read_text(encoding="utf-8"))
+        sid = ui_res["task"]["acpx_session_id"]
+        task_text = (run_dir / "evidence" / "F2.task.txt").read_text(encoding="utf-8")
+        m3_root = run_dir / "evidence" / "F3" / "m3-claude-jsonl"
+        m3_jsonl = next(m3_root.rglob(f"{sid}.jsonl"))
+        user_only_row = {
+            "type": "user",
+            "isSidechain": False,
+            "sessionId": sid,
+            "message": {"role": "user", "content": task_text},
+        }
+        m3_jsonl.write_text(json.dumps(user_only_row, ensure_ascii=False) + "\n", encoding="utf-8")
+        _write_tree_sha(m3_root, run_dir / "evidence" / "F3" / "m3-claude-jsonl.container.sha")
+
+        rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+        self.assertEqual(rc, 1)
+        self.assertFalse(data["ok"])
+        self.assertFalse(data["checks"]["evidence_and_reply"])
+        self.assertTrue(
+            any("m3-claude-jsonl" in p and "end_turn" in p for p in data["problems"]),
+            f"problems={data['problems']}",
+        )
+
+    # @bdd-scenario: UC-2
+    def test_uc2_m3_claude_jsonl_session_id_mismatch_fails(self):
+        sub = self.tmp / "uc2-m3-other-session"
+        run_dir, batch_dir = create_valid_fixture(sub)
+        ui_res = json.loads((run_dir / "evidence" / "F2-ui" / "result.json").read_text(encoding="utf-8"))
+        sid = ui_res["task"]["acpx_session_id"]
+        task_text = (run_dir / "evidence" / "F2.task.txt").read_text(encoding="utf-8")
+        reply_body = (run_dir / "evidence" / "F2-ui" / "reply.txt").read_text(encoding="utf-8").strip()
+        m3_root = run_dir / "evidence" / "F3" / "m3-claude-jsonl"
+        m3_jsonl = next(m3_root.rglob(f"{sid}.jsonl"))
+        m3_jsonl.write_text(
+            _build_session_jsonl_text("other-session", task_text, reply_body),
+            encoding="utf-8",
+        )
+        _write_tree_sha(m3_root, run_dir / "evidence" / "F3" / "m3-claude-jsonl.container.sha")
+
+        rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+        self.assertEqual(rc, 1)
+        self.assertFalse(data["ok"])
+        self.assertFalse(data["checks"]["evidence_and_reply"])
+        self.assertTrue(
+            any("m3-claude-jsonl" in p and "sessionId" in p for p in data["problems"]),
+            f"problems={data['problems']}",
+        )
+
+    # @bdd-scenario: UC-2
     def test_uc2_historical_four_f_runs_preserve_verdicts(self):
         if not HISTORICAL_RUNS_ROOT.is_dir():
             self.skipTest("未驗證：本機缺 .scratch 歷史 F 執行證據")
