@@ -2,8 +2,9 @@
 """check_f_run.py — B2 真實 F 階段執行結果自動化驗收腳本。
 
 純 Python 標準庫實作，不修改受檢目錄、不觸碰網路連接埠或 Docker。
-獨立重跑 b2_fcheck（C1–C7）、b2_tools.check_gateway_reply 與 b2_tools.check_f_close，
-絕不單憑舊結果 JSON 放行。
+獨立重跑 b2_fcheck（C1–C7）、b2_tools.verify_tree、b2_tools.check_claude_jsonl、
+b2_tools.check_turn（--expected-model）、b2_tools.check_gateway_reply 與
+b2_tools.check_f_close，絕不單憑舊結果 JSON 放行。
 輸出結構化 JSON 至 stdout（並可透過 --out 寫檔）；
 全部通過回傳 exit 0，任一必要檢核不通過回傳 exit 1，參數錯誤回傳 exit 2。
 
@@ -48,6 +49,20 @@ C1_C7_KEYS = ("C1", "C2", "C3", "C4", "C5", "C6", "C7")
 EXPECTED_CHARSET_LEN = 440
 EXPECTED_CHARSET_SHA256 = "4f45712360bade79cd35bd32e3660b7577e3e18e20429a450e012cbfb9bb6180"
 Q4_TASK_SHA256 = "f70772c2598851567b73251c92db56ad567870c76363bf5dee98e3c6741eb9b5"
+EXPECTED_MODEL = "qwen3.6:35b-mlx"
+OLLAMA_MESSAGES_200_RE = re.compile(r"\|\s*200\s*\|.*POST\s+\"/v1/messages(?:\?[^\"]*)?\"")
+ATTEMPT_DIR_RE = re.compile(r"^attempt-(\d+)$")
+OLLAMA_UNCERTAINTY_NOTE = (
+    "Ollama GIN 日誌不含 request ID，僅能確認健康檢查後存在成功的 HTTP 200 "
+    "POST /v1/messages 請求，無法將單筆請求日誌行唯一歸因至正式回合。"
+)
+C1_C7_EXPECTED_FIELDS = {
+    "C3": ("char_count",),
+    "C4": ("item_count",),
+    "C5": ("item_count",),
+    "C6": ("item_count",),
+    "C7": ("charset_len", "charset_sha256", "hits", "charset"),
+}
 EXPECTED_AUTH_FILES_F = (
     "b2.sh",
     "b2_tools.py",
@@ -340,8 +355,66 @@ def _validate_c1_c7_payload(obj: dict, label: str, problems: list[str]) -> bool:
         hits = c7.get("hits")
         if not isinstance(hits, list) or hits:
             problems.append(f"{label} checks.C7.hits 必須為空陣列，實際為 {hits!r}")
+        c7_charset = c7.get("charset")
+        if not isinstance(c7_charset, str) or not c7_charset:
+            problems.append(f"{label} checks.C7 缺少有效的 charset 字串")
+        else:
+            if len(c7_charset) != EXPECTED_CHARSET_LEN:
+                problems.append(
+                    f"{label} checks.C7.charset 長度必須為 {EXPECTED_CHARSET_LEN}，實際為 {len(c7_charset)}"
+                )
+            actual_c7_sha = hashlib.sha256(c7_charset.encode("utf-8")).hexdigest()
+            if actual_c7_sha != EXPECTED_CHARSET_SHA256:
+                problems.append(
+                    f"{label} checks.C7.charset SHA-256 不符核定值：預期 {EXPECTED_CHARSET_SHA256}，實際 {actual_c7_sha}"
+                )
 
     return len(problems) == before
+
+
+def _compare_format_with_recheck(fmt_obj: dict, recheck: dict, problems: list[str]) -> None:
+    """逐項比對保存的 F2-format.json 與獨立重算結果，攔截僅竄改指標卻保留 pass=true 的檔案。"""
+    saved_sha = fmt_obj.get("reply_sha256")
+    if not isinstance(saved_sha, str) or recheck.get("reply_sha256") != saved_sha:
+        problems.append(
+            f"evidence/F2-format.json 的 reply_sha256={saved_sha!r} 與實際 reply.txt SHA-256 {recheck.get('reply_sha256')!r} 不符"
+        )
+    saved_q4_sha = fmt_obj.get("q4_doc_sha256")
+    if not isinstance(saved_q4_sha, str) or recheck.get("q4_doc_sha256") != saved_q4_sha:
+        problems.append(
+            f"evidence/F2-format.json 的 q4_doc_sha256={saved_q4_sha!r} 與 Q4 文件 SHA-256 {recheck.get('q4_doc_sha256')!r} 不符"
+        )
+    if fmt_obj.get("pass") != recheck.get("pass"):
+        problems.append(
+            f"evidence/F2-format.json 的 pass={fmt_obj.get('pass')!r} 與獨立重算結果 {recheck.get('pass')!r} 不符"
+        )
+
+    fmt_checks = fmt_obj.get("checks")
+    re_checks = recheck.get("checks")
+    if not isinstance(fmt_checks, dict) or not isinstance(re_checks, dict):
+        return
+
+    for key in C1_C7_KEYS:
+        saved_item = fmt_checks.get(key)
+        recomp_item = re_checks.get(key)
+        if not isinstance(saved_item, dict) or not isinstance(recomp_item, dict):
+            continue
+        if saved_item.get("pass") != recomp_item.get("pass"):
+            problems.append(
+                f"evidence/F2-format.json checks.{key}.pass={saved_item.get('pass')!r} 與獨立重算值 {recomp_item.get('pass')!r} 不符"
+            )
+        for field in C1_C7_EXPECTED_FIELDS.get(key, ()):
+            saved_val = saved_item.get(field)
+            recomp_val = recomp_item.get(field)
+            if saved_val == recomp_val:
+                continue
+            if key == "C7" and field == "charset":
+                if isinstance(saved_val, str) and saved_val:
+                    problems.append("evidence/F2-format.json checks.C7.charset 與 Q4 文件 440 字表內容不符")
+                continue
+            problems.append(
+                f"evidence/F2-format.json checks.{key}.{field}={saved_val!r} 與獨立重算值 {recomp_val!r} 不符"
+            )
 
 
 def validate_format_c1_c7(run_dir: pathlib.Path, q4_doc_path: pathlib.Path, problems: list[str]) -> bool:
@@ -374,11 +447,7 @@ def validate_format_c1_c7(run_dir: pathlib.Path, q4_doc_path: pathlib.Path, prob
 
     _validate_c1_c7_payload(recheck, "獨立重驗 b2_fcheck(reply.txt)", problems)
     if fmt_obj is not None:
-        saved_sha = fmt_obj.get("reply_sha256")
-        if not isinstance(saved_sha, str) or recheck.get("reply_sha256") != saved_sha:
-            problems.append(
-                f"evidence/F2-format.json 的 reply_sha256={saved_sha!r} 與實際 reply.txt SHA-256 {recheck.get('reply_sha256')!r} 不符"
-            )
+        _compare_format_with_recheck(fmt_obj, recheck, problems)
 
     return len(problems) == before
 
@@ -399,10 +468,178 @@ def _check_nonempty_file(path: pathlib.Path, label: str, problems: list[str]) ->
     return True
 
 
-def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> bool:
-    """核對 F2 任務／UI 結果、F3 必要證據與獨立重跑 check_gateway_reply。"""
+def _verify_tree_sha(
+    sha_path: pathlib.Path,
+    root_dir: pathlib.Path,
+    label: str,
+    b2_tools,
+    problems: list[str],
+) -> bool:
+    """使用 b2_tools.verify_tree 核對 .container.sha 與目錄檔案雜湊是否完全一致。"""
+    if not sha_path.is_file():
+        problems.append(f"缺少檔案：{label}")
+        return False
+    try:
+        raw_sha = sha_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"無法讀取 {label}：{exc}")
+        return False
+    if not raw_sha.strip():
+        problems.append(f"{label} 為空白檔案")
+        return False
+
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf):
+            rc = b2_tools.verify_tree(str(sha_path), str(root_dir))
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"獨立重跑 verify_tree({label}) 發生例外：{exc}")
+        return False
+
+    out = buf.getvalue().strip()
+    try:
+        verify_obj = json.loads(out) if out else {}
+    except ValueError:
+        verify_obj = {}
+    if rc != 0:
+        problems.append(
+            f"{label} 雜湊驗證未通過（rc={rc}）：{verify_obj or out[:240]}"
+        )
+        return False
+    return True
+
+
+def _validate_ollama_log(ollama_path: pathlib.Path, problems: list[str]) -> dict:
+    """核對 evidence/F3/ollama.log 至少含健康檢查與正式回合各 1 筆 HTTP 200 POST /v1/messages，並保留歸因不確定性註記。"""
+    detail = {
+        "http_200_messages_count": 0,
+        "uncertainty_note": OLLAMA_UNCERTAINTY_NOTE,
+    }
+    if not ollama_path.is_file():
+        problems.append("缺少檔案：evidence/F3/ollama.log")
+        return detail
+    try:
+        text = ollama_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"無法讀取 evidence/F3/ollama.log：{exc}")
+        return detail
+    if not text.strip():
+        problems.append("evidence/F3/ollama.log 為空白檔案")
+        return detail
+
+    matches = [ln for ln in text.splitlines() if OLLAMA_MESSAGES_200_RE.search(ln)]
+    count = len(matches)
+    detail["http_200_messages_count"] = count
+    if count == 0:
+        note = "（僅含 'no events'）" if text.strip() == "no events" else ""
+        problems.append(
+            f"evidence/F3/ollama.log 未含任何成功的 HTTP 200 POST /v1/messages 請求{note}（實際 0 筆，健康檢查與正式回合至少需 2 筆）"
+        )
+    elif count < 2:
+        problems.append(
+            f"evidence/F3/ollama.log 在健康檢查後缺少成功的 HTTP 200 POST /v1/messages 請求（僅 {count} 筆，至少需 2 筆）"
+        )
+    return detail
+
+
+def _validate_f2_session(
+    ev_dir: pathlib.Path,
+    session_id: str,
+    task_txt: pathlib.Path,
+    reply_txt: pathlib.Path,
+    b2_tools,
+    problems: list[str],
+) -> None:
+    """使用 b2_tools.check_turn（含 --expected-model）重驗 F2-session 有效 attempt JSONL。"""
+    f2_sess_dir = ev_dir / "F2-session"
+    if not f2_sess_dir.is_dir():
+        problems.append("缺少目錄：evidence/F2-session/")
+        return
+
+    attempts: list[tuple[int, pathlib.Path]] = []
+    try:
+        for child in f2_sess_dir.iterdir():
+            if not child.is_dir():
+                continue
+            m = ATTEMPT_DIR_RE.fullmatch(child.name)
+            if m:
+                attempts.append((int(m.group(1)), child))
+    except OSError as exc:
+        problems.append(f"無法讀取 evidence/F2-session/：{exc}")
+        return
+
+    if not attempts:
+        problems.append("evidence/F2-session/ 缺少 attempt-* 子目錄")
+        return
+    attempts.sort(key=lambda item: item[0])
+
+    if not session_id:
+        return
+
+    matched_attempts = [p for _, p in attempts if (p / f"{session_id}.jsonl").is_file()]
+    active_attempt = matched_attempts[-1] if matched_attempts else attempts[-1][1]
+    session_jsonl = active_attempt / f"{session_id}.jsonl"
+    if not session_jsonl.is_file():
+        other_jsonl = sorted(active_attempt.glob("*.jsonl"))
+        if other_jsonl:
+            session_jsonl = other_jsonl[0]
+        else:
+            problems.append(
+                f"缺少工作階段紀錄：evidence/F2-session/{active_attempt.name}/{session_id}.jsonl"
+            )
+            return
+
+    buf = io.StringIO()
+    err_buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(err_buf):
+            rc = b2_tools.check_turn(
+                str(session_jsonl),
+                session_id,
+                "-",
+                str(task_txt),
+                str(reply_txt),
+                "--match-task-file",
+                str(task_txt),
+                "--task-sha256",
+                Q4_TASK_SHA256,
+                "--expected-model",
+                EXPECTED_MODEL,
+            )
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"獨立重跑 check-turn 發生例外：{exc}")
+        return
+
+    out = buf.getvalue().strip()
+    try:
+        turn_obj = json.loads(out) if out else {}
+    except ValueError:
+        turn_obj = {}
+    if (
+        rc != 0
+        or not isinstance(turn_obj, dict)
+        or turn_obj.get("ok") is not True
+        or turn_obj.get("model_check") != "ok"
+        or turn_obj.get("problems") != []
+    ):
+        err_msg = err_buf.getvalue().strip()
+        detail_msg = (
+            turn_obj.get("problems")
+            if isinstance(turn_obj, dict) and turn_obj.get("problems")
+            else (out[:240] or err_msg[:240])
+        )
+        problems.append(
+            f"獨立重驗 evidence/F2-session/{active_attempt.name}/{session_jsonl.name} check-turn 未通過"
+            f"（rc={rc}, model_check={turn_obj.get('model_check') if isinstance(turn_obj, dict) else None!r}, "
+            f"model={turn_obj.get('model') if isinstance(turn_obj, dict) else None!r}）：{detail_msg}"
+        )
+
+
+def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> tuple[bool, dict]:
+    """核對 F2 任務／UI／session 結果、F3 必要證據與獨立重跑 check_gateway_reply。"""
     before = len(problems)
     ev_dir = run_dir / "evidence"
+    details: dict = {}
 
     reply_txt = ev_dir / "F2-ui" / "reply.txt"
     reply_ready = False
@@ -419,6 +656,7 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> b
             problems.append(f"無法讀取 evidence/F2-ui/reply.txt：{exc}")
 
     task_txt = ev_dir / "F2.task.txt"
+    raw_task = ""
     task_ready = False
     if not task_txt.is_file():
         problems.append("缺少檔案：evidence/F2.task.txt")
@@ -438,6 +676,7 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> b
 
     ui_res_path = ev_dir / "F2-ui" / "result.json"
     ui_res = load_json_dict(ui_res_path, "evidence/F2-ui/result.json", problems)
+    session_id = ""
     if ui_res is not None:
         exit_code = ui_res.get("exit_code")
         if not is_strict_int(exit_code) or exit_code != 0:
@@ -448,6 +687,13 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> b
         if got_task_sha != Q4_TASK_SHA256:
             problems.append(
                 f"evidence/F2-ui/result.json task.task_sha256 必須為 {Q4_TASK_SHA256}，實際為 {got_task_sha!r}"
+            )
+        raw_sid = task_obj.get("acpx_session_id") if isinstance(task_obj, dict) else None
+        if isinstance(raw_sid, str) and raw_sid.strip():
+            session_id = raw_sid.strip()
+        else:
+            problems.append(
+                f"evidence/F2-ui/result.json 缺少有效的 task.acpx_session_id：{raw_sid!r}"
             )
 
         tc = ui_res.get("token_checks")
@@ -472,6 +718,17 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> b
                     f"evidence/F2-ui/result.json browser.leftover_pids 必須為空陣列，實際為 {leftover!r}"
                 )
 
+    b2_tools = None
+    try:
+        b2_tools = load_b2_tools()
+    except Exception as exc:  # noqa: BLE001
+        problems.append(f"無法載入 b2_tools：{exc}")
+
+    if b2_tools is not None and task_ready and reply_ready:
+        _validate_f2_session(ev_dir, session_id, task_txt, reply_txt, b2_tools, problems)
+    elif not (ev_dir / "F2-session").is_dir():
+        problems.append("缺少目錄：evidence/F2-session/")
+
     f3_dir = ev_dir / "F3"
     m1_dir = f3_dir / "m1-trajectory"
     m1_ready = False
@@ -485,8 +742,17 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> b
                 m1_ready = True
         except OSError as exc:
             problems.append(f"無法讀取 evidence/F3/m1-trajectory/：{exc}")
+    if m1_ready and b2_tools is not None:
+        _verify_tree_sha(
+            f3_dir / "m1-trajectory.container.sha",
+            m1_dir,
+            "evidence/F3/m1-trajectory.container.sha",
+            b2_tools,
+            problems,
+        )
 
     m3_dir = f3_dir / "m3-claude-jsonl"
+    m3_ready = False
     if not m3_dir.is_dir():
         problems.append("缺少目錄：evidence/F3/m3-claude-jsonl/")
     else:
@@ -497,11 +763,37 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> b
             )
             if not has_nonempty_jsonl:
                 problems.append("evidence/F3/m3-claude-jsonl/ 缺少任何非空的 .jsonl 檔案")
+            else:
+                m3_ready = True
         except OSError as exc:
             problems.append(f"無法讀取 evidence/F3/m3-claude-jsonl/：{exc}")
+    if m3_ready and b2_tools is not None:
+        _verify_tree_sha(
+            f3_dir / "m3-claude-jsonl.container.sha",
+            m3_dir,
+            "evidence/F3/m3-claude-jsonl.container.sha",
+            b2_tools,
+            problems,
+        )
+        if task_ready:
+            try:
+                m3_res = b2_tools.check_claude_jsonl(m3_dir, "-", match_task=raw_task)
+            except Exception as exc:  # noqa: BLE001
+                problems.append(f"獨立重跑 check_claude_jsonl 發生例外：{exc}")
+            else:
+                if not isinstance(m3_res, dict) or m3_res.get("ok") is not True:
+                    m3_probs = m3_res.get("problems") if isinstance(m3_res, dict) else m3_res
+                    problems.append(f"evidence/F3/m3-claude-jsonl 任務與工作階段核對未通過：{m3_probs}")
+                elif session_id:
+                    hits = m3_res.get("hits") or []
+                    if not any(pathlib.Path(h).name == f"{session_id}.jsonl" for h in hits):
+                        problems.append(
+                            f"evidence/F3/m3-claude-jsonl 命中的工作階段檔 {hits!r} 未對應 sessionId {session_id!r}"
+                        )
 
-    for fn in ("process-tree.txt", "gateway.log", "ollama.log"):
+    for fn in ("process-tree.txt", "gateway.log"):
         _check_nonempty_file(f3_dir / fn, f"evidence/F3/{fn}", problems)
+    details["ollama_log"] = _validate_ollama_log(f3_dir / "ollama.log", problems)
 
     session_key_path = f3_dir / "session-key.txt"
     session_key = ""
@@ -527,9 +819,8 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> b
             problems.append(f"evidence/F3/reply-check.json 的 problems 非空：{reply_chk.get('problems')!r}")
 
     # 獨立重跑 b2_tools.check_gateway_reply，絕不單憑舊 reply-check.json 放行
-    if m1_ready and reply_ready and task_ready and ui_res is not None and session_key:
+    if b2_tools is not None and m1_ready and reply_ready and task_ready and ui_res is not None and session_key:
         try:
-            b2_tools = load_b2_tools()
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
                 recheck_rc = b2_tools.check_gateway_reply(
@@ -561,7 +852,7 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> b
         except Exception as exc:  # noqa: BLE001
             problems.append(f"獨立重跑 check-gateway-reply 發生例外：{exc}")
 
-    return len(problems) == before
+    return len(problems) == before, details
 
 
 def validate_f4_close(run_dir: pathlib.Path, problems: list[str]) -> bool:
@@ -833,7 +1124,7 @@ def check_f_run(
     run_ok, summary = validate_run_and_summary(run_dir, problems)
     steps_ok = validate_steps(run_dir, problems)
     format_ok = validate_format_c1_c7(run_dir, q4_doc_path, problems)
-    evidence_ok = validate_evidence_and_reply(run_dir, problems)
+    evidence_ok, details = validate_evidence_and_reply(run_dir, problems)
     f4_ok = validate_f4_close(run_dir, problems)
     cleanup_ok, resolved_batch_dir = validate_cleanup_and_ledger(run_dir, batch_dir, summary, problems)
 
@@ -853,6 +1144,7 @@ def check_f_run(
         "batch_dir": str(resolved_batch_dir) if resolved_batch_dir is not None else None,
         "q4_doc": str(q4_doc_path),
         "checks": checks,
+        "details": details,
         "problems": problems,
     }
 

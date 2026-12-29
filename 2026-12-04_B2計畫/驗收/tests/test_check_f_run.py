@@ -31,6 +31,9 @@ Q4_DOC_PATH = PLAN_DIR / "Q4_第一筆任務草稿.md"
 VALID_REPLY_FIXTURE = PLAN_DIR / "F階段" / "tests" / "fixtures" / "valid_reply.txt"
 
 Q4_TASK_SHA256 = "f70772c2598851567b73251c92db56ad567870c76363bf5dee98e3c6741eb9b5"
+EXPECTED_MODEL = "qwen3.6:35b-mlx"
+REPO_ROOT = PLAN_DIR.parent
+HISTORICAL_RUNS_ROOT = REPO_ROOT / ".scratch" / "b2" / "runs"
 DEFAULT_RUN_ID = "F-20261209-160000"
 DEFAULT_BATCH_ID = "b2f-batch-20261209-01"
 EXPECTED_AUTH_FILES_F = (
@@ -179,6 +182,67 @@ def build_valid_ledger_rows(run_id: str) -> list[dict]:
     ]
 
 
+def _write_tree_sha(root_dir: pathlib.Path, sha_file: pathlib.Path) -> None:
+    lines = []
+    for p in sorted(root_dir.rglob("*")):
+        if p.is_file():
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            lines.append(f"{digest}  {p.relative_to(root_dir)}")
+    sha_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _build_session_jsonl_text(
+    session_id: str,
+    task_text: str,
+    reply_body: str,
+    *,
+    model: str | None = EXPECTED_MODEL,
+    fragment_models: list[str | None] | None = None,
+) -> str:
+    rows = [
+        {
+            "type": "user",
+            "isSidechain": False,
+            "sessionId": session_id,
+            "message": {"role": "user", "content": task_text},
+        }
+    ]
+    if fragment_models is not None:
+        mid = "msg_f2_multi"
+        for idx, frag_model in enumerate(fragment_models):
+            is_last = idx == len(fragment_models) - 1
+            msg: dict = {
+                "id": mid,
+                "role": "assistant",
+                "stop_reason": "end_turn" if is_last else None,
+                "content": [{"type": "text", "text": reply_body if is_last else ""}],
+            }
+            if frag_model is not None:
+                msg["model"] = frag_model
+            rows.append({
+                "type": "assistant",
+                "isSidechain": False,
+                "sessionId": session_id,
+                "message": msg,
+            })
+    else:
+        msg = {
+            "id": "msg_f2_1",
+            "role": "assistant",
+            "stop_reason": "end_turn",
+            "content": [{"type": "text", "text": reply_body}],
+        }
+        if model is not None:
+            msg["model"] = model
+        rows.append({
+            "type": "assistant",
+            "isSidechain": False,
+            "sessionId": session_id,
+            "message": msg,
+        })
+    return "\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n"
+
+
 def create_valid_fixture(
     root: pathlib.Path,
     run_id: str = DEFAULT_RUN_ID,
@@ -190,10 +254,14 @@ def create_valid_fixture(
     batch_dir = root / "batches" / batch_id
     ev_dir = run_dir / "evidence"
     f2_ui = ev_dir / "F2-ui"
+    f2_sess_attempt = ev_dir / "F2-session" / "attempt-1"
     f3_dir = ev_dir / "F3"
-    m1_dir = f3_dir / "m1-trajectory" / "trajectory-exports" / "openclaw-trajectory-test"
-    m3_dir = f3_dir / "m3-claude-jsonl" / "projects" / "-tmp-lab-work"
+    m1_root = f3_dir / "m1-trajectory"
+    m1_dir = m1_root / "trajectory-exports" / "openclaw-trajectory-test"
+    m3_root = f3_dir / "m3-claude-jsonl"
+    m3_dir = m3_root / "projects" / "-tmp-lab-work"
     f2_ui.mkdir(parents=True, exist_ok=True)
+    f2_sess_attempt.mkdir(parents=True, exist_ok=True)
     m1_dir.mkdir(parents=True, exist_ok=True)
     m3_dir.mkdir(parents=True, exist_ok=True)
     batch_dir.mkdir(parents=True, exist_ok=True)
@@ -275,15 +343,43 @@ def create_valid_fixture(
         encoding="utf-8",
     )
 
+    # F2-session attempt-1 JSONL
+    session_jsonl_text = _build_session_jsonl_text(session_id, task_text, reply_body)
+    (f2_sess_attempt / f"{session_id}.jsonl").write_text(session_jsonl_text, encoding="utf-8")
+    (f2_sess_attempt / "check.json").write_text(
+        json.dumps(
+            {
+                "ok": True,
+                "problems": [],
+                "model": EXPECTED_MODEL,
+                "expected_model": EXPECTED_MODEL,
+                "model_check": "ok",
+                "stop_reason": "end_turn",
+                "normalized_equal": True,
+            },
+            ensure_ascii=False,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+
     # F3 trajectory & evidence
     (f3_dir / "session-key.txt").write_text(session_key + "\n", encoding="utf-8")
     (f3_dir / "process-tree.txt").write_text("  PID  PPID STAT USER COMMAND\n    1     0 Ss   node node /app/dist/index.js\n", encoding="utf-8")
     (f3_dir / "gateway.log").write_text("[gateway] listening on 18960\n", encoding="utf-8")
-    (f3_dir / "ollama.log").write_text("[GIN] 2026/12/09 | 200 | POST \"/v1/messages\"\n", encoding="utf-8")
-    (m3_dir / f"{session_id}.jsonl").write_text(
-        json.dumps({"type": "user", "isSidechain": False, "message": {"role": "user", "content": task_text}}, ensure_ascii=False) + "\n",
+    (f3_dir / "ollama.log").write_text(
+        "\n".join(
+            [
+                'time=2026-12-09T16:00:00.000+08:00 level=INFO source=routes.go:2574 msg="Listening on 127.0.0.1:11439"',
+                '[GIN] 2026/12/09 - 16:00:15 | 200 |    7.19s |       127.0.0.1 | POST     "/v1/messages"',
+                '[GIN] 2026/12/09 - 16:01:10 | 200 |   14.49s |       127.0.0.1 | POST     "/v1/messages?beta=true"',
+            ]
+        )
+        + "\n",
         encoding="utf-8",
     )
+    (m3_dir / f"{session_id}.jsonl").write_text(session_jsonl_text, encoding="utf-8")
+    _write_tree_sha(m3_root, f3_dir / "m3-claude-jsonl.container.sha")
     (m1_dir / "manifest.json").write_text(
         json.dumps({
             "traceSchema": "openclaw-trajectory",
@@ -300,6 +396,7 @@ def create_valid_fixture(
         {"traceSchema": "openclaw-trajectory", "schemaVersion": 1, "sessionId": session_id, "sessionKey": session_key, "source": "transcript", "type": "assistant.message", "seq": 3, "sourceSeq": 2, "entryId": "e2", "data": {"message": {"role": "assistant", "content": [{"type": "text", "text": reply_body}]}}},
     ]
     (m1_dir / "events.jsonl").write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n", encoding="utf-8")
+    _write_tree_sha(m1_root, f3_dir / "m1-trajectory.container.sha")
     (f3_dir / "reply-check.json").write_text(
         json.dumps({
             "kind": "gateway-reply",
@@ -395,6 +492,8 @@ class TestCheckFRun(unittest.TestCase):
                 "cleanup_and_ledger",
             })
             self.assertTrue(all(data["checks"].values()))
+            self.assertIn("uncertainty_note", data.get("details", {}).get("ollama_log", {}))
+            self.assertEqual(data["details"]["ollama_log"]["http_200_messages_count"], 2)
             self.assertTrue(out_path.is_file())
             self.assertEqual(json.loads(out_path.read_text(encoding="utf-8")), data)
 
@@ -843,6 +942,175 @@ class TestCheckFRun(unittest.TestCase):
             rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
             self.assertEqual(rc, 1)
             self.assertFalse(data["checks"]["cleanup_and_ledger"])
+
+    # @bdd-scenario: UC-2
+    def test_uc2_strengthened_reverification_negative_cases(self):
+        # 1) m3-claude-jsonl 僅含 {}（即使同步更新 .container.sha 仍必遭 check_claude_jsonl 拒絕）
+        with self.subTest(case="m3_claude_jsonl_empty_object"):
+            sub = self.tmp / "uc2-m3-empty-obj"
+            run_dir, batch_dir = create_valid_fixture(sub)
+            m3_root = run_dir / "evidence" / "F3" / "m3-claude-jsonl"
+            for jf in m3_root.rglob("*.jsonl"):
+                jf.write_text("{}\n", encoding="utf-8")
+            _write_tree_sha(m3_root, run_dir / "evidence" / "F3" / "m3-claude-jsonl.container.sha")
+            rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+            self.assertEqual(rc, 1)
+            self.assertFalse(data["ok"])
+            self.assertFalse(data["checks"]["evidence_and_reply"])
+            self.assertTrue(
+                any("m3-claude-jsonl" in p and "user 訊息應剛好 1 則，實際 0 則" in p for p in data["problems"]),
+                f"problems={data['problems']}",
+            )
+
+        # 1b) m1-trajectory / m3-claude-jsonl .container.sha 雜湊不符必拒
+        for sha_name, target_rel in (
+            ("m1-trajectory.container.sha", "m1-trajectory"),
+            ("m3-claude-jsonl.container.sha", "m3-claude-jsonl"),
+        ):
+            with self.subTest(case=f"sha_mismatch_{sha_name}"):
+                sub = self.tmp / f"uc2-sha-{target_rel}"
+                run_dir, batch_dir = create_valid_fixture(sub)
+                sha_path = run_dir / "evidence" / "F3" / sha_name
+                sha_path.write_text("0" * 64 + "  missing-file.json\n", encoding="utf-8")
+                rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+                self.assertEqual(rc, 1)
+                self.assertFalse(data["ok"])
+                self.assertFalse(data["checks"]["evidence_and_reply"])
+                self.assertTrue(
+                    any(sha_name in p and "雜湊驗證未通過" in p for p in data["problems"]),
+                    f"problems={data['problems']}",
+                )
+
+        # 2) ollama.log 僅含 no events（或僅有健康檢查 1 筆請求）必拒
+        for label, content, expected_snippet in (
+            ("no_events", "no events\n", "no events"),
+            ("healthcheck_only", '[GIN] 2026/12/09 - 16:00:15 | 200 | 7.19s | 127.0.0.1 | POST "/v1/messages"\n', "僅 1 筆"),
+        ):
+            with self.subTest(case=f"ollama_{label}"):
+                sub = self.tmp / f"uc2-ollama-{label}"
+                run_dir, batch_dir = create_valid_fixture(sub)
+                (run_dir / "evidence" / "F3" / "ollama.log").write_text(content, encoding="utf-8")
+                rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+                self.assertEqual(rc, 1)
+                self.assertFalse(data["ok"])
+                self.assertFalse(data["checks"]["evidence_and_reply"])
+                self.assertTrue(
+                    any("ollama.log" in p and expected_snippet in p for p in data["problems"]),
+                    f"problems={data['problems']}",
+                )
+
+        # 3) F2-format.json 缺少 C7.charset 必拒
+        with self.subTest(case="f2_format_missing_c7_charset"):
+            sub = self.tmp / "uc2-missing-c7-charset"
+            run_dir, batch_dir = create_valid_fixture(sub)
+            fmt_p = run_dir / "evidence" / "F2-format.json"
+            fmt = json.loads(fmt_p.read_text(encoding="utf-8"))
+            fmt["checks"]["C7"].pop("charset", None)
+            fmt_p.write_text(json.dumps(fmt, ensure_ascii=False), encoding="utf-8")
+            rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+            self.assertEqual(rc, 1)
+            self.assertFalse(data["ok"])
+            self.assertFalse(data["checks"]["format_c1_c7"])
+            self.assertTrue(
+                any("C7" in p and "charset" in p for p in data["problems"]),
+                f"problems={data['problems']}",
+            )
+
+        # 4) F2-format.json 竄改 C4.item_count=7 且保留 pass=True 必拒
+        with self.subTest(case="f2_format_tampered_c4_item_count"):
+            sub = self.tmp / "uc2-tamper-c4-count"
+            run_dir, batch_dir = create_valid_fixture(sub)
+            fmt_p = run_dir / "evidence" / "F2-format.json"
+            fmt = json.loads(fmt_p.read_text(encoding="utf-8"))
+            fmt["checks"]["C4"]["item_count"] = 7
+            fmt["checks"]["C4"]["pass"] = True
+            fmt["pass"] = True
+            fmt_p.write_text(json.dumps(fmt, ensure_ascii=False), encoding="utf-8")
+            rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+            self.assertEqual(rc, 1)
+            self.assertFalse(data["ok"])
+            self.assertFalse(data["checks"]["format_c1_c7"])
+            self.assertTrue(
+                any("C4.item_count=7" in p for p in data["problems"]),
+                f"problems={data['problems']}",
+            )
+
+        # 5) F2-session 錯模型／缺模型／片段模型矛盾必拒
+        for label, model_arg, frag_arg, expected_tag in (
+            ("wrong_model", "offline-other-model", None, "model_check='mismatch'"),
+            ("missing_model", None, None, "model_check='missing'"),
+            ("conflicting_model", EXPECTED_MODEL, [EXPECTED_MODEL, "offline-other-model"], "model_check='conflict'"),
+        ):
+            with self.subTest(case=f"f2_session_{label}"):
+                sub = self.tmp / f"uc2-sess-{label}"
+                run_dir, batch_dir = create_valid_fixture(sub)
+                ui_res = json.loads((run_dir / "evidence" / "F2-ui" / "result.json").read_text(encoding="utf-8"))
+                sid = ui_res["task"]["acpx_session_id"]
+                task_text = (run_dir / "evidence" / "F2.task.txt").read_text(encoding="utf-8")
+                reply_body = (run_dir / "evidence" / "F2-ui" / "reply.txt").read_text(encoding="utf-8").strip()
+                sess_p = run_dir / "evidence" / "F2-session" / "attempt-1" / f"{sid}.jsonl"
+                sess_p.write_text(
+                    _build_session_jsonl_text(
+                        sid,
+                        task_text,
+                        reply_body,
+                        model=model_arg,
+                        fragment_models=frag_arg,
+                    ),
+                    encoding="utf-8",
+                )
+                rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+                self.assertEqual(rc, 1)
+                self.assertFalse(data["ok"])
+                self.assertFalse(data["checks"]["evidence_and_reply"])
+                self.assertTrue(
+                    any("F2-session" in p and expected_tag in p for p in data["problems"]),
+                    f"problems={data['problems']}",
+                )
+
+    # @bdd-scenario: UC-2
+    def test_uc2_historical_four_f_runs_preserve_verdicts(self):
+        if not HISTORICAL_RUNS_ROOT.is_dir():
+            self.skipTest("未驗證：本機缺 .scratch 歷史 F 執行證據")
+
+        expected_runs = ("F-20261209-154118", "F-20261209-170134", "F-20261209-172553", "F-20261209-172844")
+        if not all((HISTORICAL_RUNS_ROOT / rid).is_dir() for rid in expected_runs):
+            self.skipTest("未驗證：本機缺 .scratch 歷史 F 執行證據")
+
+        with self.subTest(run_id="F-20261209-154118"):
+            rc, data, stderr = run_cli("--run", str(HISTORICAL_RUNS_ROOT / "F-20261209-154118"))
+            self.assertEqual(rc, 1, stderr)
+            self.assertFalse(data["ok"])
+            self.assertFalse(data["checks"]["format_c1_c7"])
+            self.assertFalse(data["checks"]["f4_close"])
+            self.assertTrue(data["checks"]["evidence_and_reply"], f"problems={data['problems']}")
+            self.assertTrue(any("C4" in p for p in data["problems"]))
+            self.assertTrue(any("F4" in p for p in data["problems"]))
+
+        for rid in ("F-20261209-170134", "F-20261209-172553"):
+            with self.subTest(run_id=rid):
+                rc, data, stderr = run_cli("--run", str(HISTORICAL_RUNS_ROOT / rid))
+                self.assertEqual(rc, 1, stderr)
+                self.assertFalse(data["ok"])
+                self.assertFalse(data["checks"]["format_c1_c7"])
+                self.assertTrue(data["checks"]["f4_close"], f"problems={data['problems']}")
+                self.assertTrue(data["checks"]["evidence_and_reply"], f"problems={data['problems']}")
+                self.assertTrue(any("C4" in p for p in data["problems"]))
+                self.assertFalse(
+                    any(
+                        "cleanup_failed=1" in p or "清理失敗旗標" in p or "殘留" in p or "缺少必要清理步驟" in p
+                        for p in data["problems"]
+                    ),
+                    f"problems={data['problems']}",
+                )
+
+        with self.subTest(run_id="F-20261209-172844"):
+            rc, data, stderr = run_cli("--run", str(HISTORICAL_RUNS_ROOT / "F-20261209-172844"))
+            self.assertEqual(rc, 0, f"stderr={stderr} data={data}")
+            self.assertTrue(data["ok"])
+            self.assertTrue(all(data["checks"].values()))
+            self.assertEqual(data["problems"], [])
+            self.assertIn("uncertainty_note", data.get("details", {}).get("ollama_log", {}))
 
 
 if __name__ == "__main__":
