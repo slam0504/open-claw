@@ -32,7 +32,7 @@ DEFAULT_F_REPORT = str(PLAN_DIR / "B2_F驗收報告.md")
 DEFAULT_BASELINE = str(ROOT_DIR / ".scratch" / "b2-final" / "protected-baseline.json")
 DEFAULT_AUDIT_DIR = "/Users/eason/.gemini/antigravity-cli/brain/566047b4-b56a-4e63-9cfc-e00ba027b249/scratch/teamwork-b2"
 
-REQUIRED_OFFLINE_SUITES = (
+REQUIRED_OFFLINE_SUITES_14 = (
     "syntax_check",
     "cleanup_tests",
     "fcheck_tests",
@@ -48,6 +48,12 @@ REQUIRED_OFFLINE_SUITES = (
     "b2_offline_tests",
     "e2e_offline_tests",
 )
+REQUIRED_OFFLINE_SUITES_17 = REQUIRED_OFFLINE_SUITES_14 + (
+    "check_r_run_tests",
+    "check_f_run_tests",
+    "check_all_ac_tests",
+)
+REQUIRED_OFFLINE_SUITES = REQUIRED_OFFLINE_SUITES_14
 
 MILESTONE_AUDITS = (
     ("M1", "audit-m1-r2.md"),
@@ -58,6 +64,13 @@ MILESTONE_AUDITS = (
     ("M6", "audit-m6-r2.md"),
     ("M7", "audit-m7-r2.md"),
     ("M8", "audit-m8-r1.md"),
+)
+
+DEFAULT_REVISION_AUDITS = (
+    "audit-m2-sqlite-rev-r2.md",
+    "audit-m2-diag-rev-r2.md",
+    "audit-m3-design-r2.md",
+    "audit-m8-f4-rev-r2.md",
 )
 
 FINAL_AUDIT_FILENAME = "audit-final.md"
@@ -190,11 +203,148 @@ def verify_ac1(diag_glob: str, diag_conclusion_path: pathlib.Path) -> dict:
     return {"ok": not problems, "problems": problems, "details": details}
 
 
-def verify_ac2(offline_summary_path: pathlib.Path) -> dict:
-    """AC-2：離線自動化全回歸（14 套全過與 step-results.jsonl 一致性）。"""
+def _match_offline_suite_profile(actual_set: set[str]) -> tuple[str | None, tuple[str, ...]]:
+    """依套件名集合比對 17-full 或 14-legacy 離線測試設定檔。"""
+    if actual_set == set(REQUIRED_OFFLINE_SUITES_17):
+        return "17-full", REQUIRED_OFFLINE_SUITES_17
+    if actual_set == set(REQUIRED_OFFLINE_SUITES_14):
+        return "14-legacy", REQUIRED_OFFLINE_SUITES_14
+    new_only = set(REQUIRED_OFFLINE_SUITES_17) - set(REQUIRED_OFFLINE_SUITES_14)
+    if (actual_set & new_only) or len(actual_set) > len(REQUIRED_OFFLINE_SUITES_14):
+        return None, REQUIRED_OFFLINE_SUITES_17
+    return None, REQUIRED_OFFLINE_SUITES_14
+
+
+def _validate_summary_steps(
+    steps_list,
+    expected_suites: tuple[str, ...],
+    suite_results: dict | None,
+    problems: list[str],
+) -> None:
+    """驗證 offline-all-summary.json 的 steps 陣列與 suite_results 一致。"""
+    if not isinstance(steps_list, list):
+        problems.append("offline-all-summary.json steps 必須為陣列")
+        return
+
+    expected_count = len(expected_suites)
+    seen_names: set[str] = set()
+    for idx, item in enumerate(steps_list, start=1):
+        if not isinstance(item, dict):
+            problems.append(f"offline-all-summary.json steps[{idx}] 必須為 JSON 物件")
+            continue
+        sname = item.get("name")
+        sok = item.get("ok")
+        src = item.get("rc")
+        if not isinstance(sname, str) or not sname:
+            problems.append(f"offline-all-summary.json steps[{idx}] 缺少有效 name")
+            continue
+        if sname in seen_names:
+            problems.append(f"offline-all-summary.json steps 重複出現：{sname!r}")
+            continue
+        seen_names.add(sname)
+        if sok is not True:
+            problems.append(f"offline-all-summary.json steps[{sname!r}].ok 必須為 true，實際為 {sok!r}")
+        if not is_strict_int(src) or src != 0:
+            problems.append(f"offline-all-summary.json steps[{sname!r}].rc 必須為 0，實際為 {src!r}")
+        if suite_results is not None and sname in suite_results and isinstance(suite_results[sname], dict):
+            sr = suite_results[sname]
+            if sok != sr.get("ok") or src != sr.get("rc"):
+                problems.append(
+                    f"offline-all-summary.json steps[{sname!r}] (ok={sok!r}, rc={src!r}) "
+                    f"與 suite_results (ok={sr.get('ok')!r}, rc={sr.get('rc')!r}) 不一致"
+                )
+
+    if len(steps_list) != expected_count:
+        problems.append(
+            f"offline-all-summary.json steps 必須為 {expected_count} 筆，實際為 {len(steps_list)} 筆"
+        )
+    missing = sorted(set(expected_suites) - seen_names)
+    extra = sorted(seen_names - set(expected_suites))
+    if missing:
+        problems.append(f"offline-all-summary.json steps 缺少套件：{missing}")
+    if extra:
+        problems.append(f"offline-all-summary.json steps 含未定義套件：{extra}")
+
+
+def _validate_step_results_jsonl(
+    step_results_path: pathlib.Path,
+    expected_suites: tuple[str, ...],
+    suite_results: dict | None,
+    problems: list[str],
+) -> int | None:
+    """讀取並驗證 run-meta/step-results.jsonl 與預期套件及 suite_results 一致。"""
+    try:
+        raw_text = step_results_path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        problems.append(f"無法讀取 run-meta/step-results.jsonl：{exc}")
+        return None
+
+    rows: list[dict] = []
+    parse_ok = True
+    for idx, line in enumerate(raw_text.splitlines(), start=1):
+        if not line.strip():
+            problems.append(f"step-results.jsonl 第 {idx} 行為空白行")
+            parse_ok = False
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError as exc:
+            problems.append(f"step-results.jsonl 第 {idx} 行不是合法 JSON：{exc}")
+            parse_ok = False
+            continue
+        if not isinstance(row, dict):
+            problems.append(f"step-results.jsonl 第 {idx} 行不是 JSON 物件")
+            parse_ok = False
+            continue
+        rows.append(row)
+
+    if not parse_ok:
+        return len(rows)
+
+    expected_count = len(expected_suites)
+    if len(rows) != expected_count:
+        problems.append(f"step-results.jsonl 必須剛好為 {expected_count} 筆，實際為 {len(rows)} 筆")
+
+    seen_names: set[str] = set()
+    for idx, row in enumerate(rows, start=1):
+        name = row.get("name")
+        row_ok = row.get("ok")
+        row_rc = row.get("rc")
+        if not isinstance(name, str) or not name:
+            problems.append(f"step-results.jsonl 第 {idx} 行缺少有效 name")
+            continue
+        if name in seen_names:
+            problems.append(f"step-results.jsonl 重複出現步驟：{name!r}")
+            continue
+        seen_names.add(name)
+        if row_ok is not True:
+            problems.append(f"step-results.jsonl {name!r} ok 必須為 true，實際為 {row_ok!r}")
+        if not is_strict_int(row_rc) or row_rc != 0:
+            problems.append(f"step-results.jsonl {name!r} rc 必須為 0，實際為 {row_rc!r}")
+        if suite_results is not None and name in suite_results and isinstance(suite_results[name], dict):
+            sr = suite_results[name]
+            if row_ok != sr.get("ok") or row_rc != sr.get("rc"):
+                problems.append(
+                    f"step-results.jsonl {name!r} (ok={row_ok!r}, rc={row_rc!r}) "
+                    f"與 suite_results (ok={sr.get('ok')!r}, rc={sr.get('rc')!r}) 不一致"
+                )
+
+    missing_sr = sorted(set(expected_suites) - seen_names)
+    extra_sr = sorted(seen_names - set(expected_suites))
+    if missing_sr:
+        problems.append(f"step-results.jsonl 缺少套件：{missing_sr}")
+    if extra_sr:
+        problems.append(f"step-results.jsonl 含未定義套件：{extra_sr}")
+    return len(rows)
+
+
+def verify_ac2(offline_summary_path: pathlib.Path, *, strict_final: bool = False) -> dict:
+    """AC-2：離線自動化全回歸（相容 14 套歷史與 17 套新版，並核對 step-results.jsonl）。"""
     problems: list[str] = []
     details: dict = {
         "offline_summary": str(offline_summary_path),
+        "strict_final": strict_final,
+        "suite_profile": None,
         "all_ok": None,
         "total": None,
         "passed": None,
@@ -202,6 +352,7 @@ def verify_ac2(offline_summary_path: pathlib.Path) -> dict:
         "failed_steps": None,
         "missing_suites": [],
         "extra_suites": [],
+        "steps_checked": False,
         "step_results_path": str(offline_summary_path.parent / "run-meta" / "step-results.jsonl"),
         "step_results_checked": False,
         "step_results_count": None,
@@ -223,33 +374,26 @@ def verify_ac2(offline_summary_path: pathlib.Path) -> dict:
     details["failed"] = failed
     details["failed_steps"] = failed_steps
 
-    if all_ok is not True:
-        problems.append(f"offline-all-summary.json all_ok 必須為 true，實際為 {all_ok!r}")
-    if not is_strict_int(total) or total != 14:
-        problems.append(f"offline-all-summary.json total 必須為 14，實際為 {total!r}")
-    if not is_strict_int(passed) or passed != 14:
-        problems.append(f"offline-all-summary.json passed 必須為 14，實際為 {passed!r}")
-    if not is_strict_int(failed) or failed != 0:
-        problems.append(f"offline-all-summary.json failed 必須為 0，實際為 {failed!r}")
-    if not isinstance(failed_steps, list) or failed_steps:
-        problems.append(f"offline-all-summary.json failed_steps 必須為空陣列，實際為 {failed_steps!r}")
-
     suite_results = summary.get("suite_results")
+    expected_suites: tuple[str, ...] = REQUIRED_OFFLINE_SUITES_14
+    matched_profile: str | None = None
     if not isinstance(suite_results, dict):
         problems.append("offline-all-summary.json 缺少有效的 suite_results 物件")
         suite_results = None
     else:
-        required_set = set(REQUIRED_OFFLINE_SUITES)
         actual_set = set(suite_results.keys())
-        missing = sorted(required_set - actual_set)
-        extra = sorted(actual_set - required_set)
+        matched_profile, expected_suites = _match_offline_suite_profile(actual_set)
+        details["suite_profile"] = matched_profile
+        missing = sorted(set(expected_suites) - actual_set)
+        extra = sorted(actual_set - set(expected_suites))
         details["missing_suites"] = missing
         details["extra_suites"] = extra
-        if missing:
-            problems.append(f"suite_results 缺少必備套件：{missing}")
-        if extra:
-            problems.append(f"suite_results 含未定義套件：{extra}")
-        for name in REQUIRED_OFFLINE_SUITES:
+        if matched_profile is None:
+            problems.append(
+                f"suite_results 套件集合（{len(actual_set)} 套）不符合 14-legacy 或 17-full 規範："
+                f"missing={missing}、extra={extra}"
+            )
+        for name in expected_suites:
             if name not in suite_results:
                 continue
             entry = suite_results[name]
@@ -262,65 +406,33 @@ def verify_ac2(offline_summary_path: pathlib.Path) -> dict:
             if not is_strict_int(rc) or rc != 0:
                 problems.append(f"suite_results[{name!r}].rc 必須為 0，實際為 {rc!r}")
 
+    expected_count = len(expected_suites)
+    if all_ok is not True:
+        problems.append(f"offline-all-summary.json all_ok 必須為 true，實際為 {all_ok!r}")
+    if not is_strict_int(total) or total != expected_count:
+        problems.append(f"offline-all-summary.json total 必須為 {expected_count}，實際為 {total!r}")
+    if not is_strict_int(passed) or passed != expected_count:
+        problems.append(f"offline-all-summary.json passed 必須為 {expected_count}，實際為 {passed!r}")
+    if not is_strict_int(failed) or failed != 0:
+        problems.append(f"offline-all-summary.json failed 必須為 0，實際為 {failed!r}")
+    if not isinstance(failed_steps, list) or failed_steps:
+        problems.append(f"offline-all-summary.json failed_steps 必須為空陣列，實際為 {failed_steps!r}")
+
+    if "steps" in summary:
+        details["steps_checked"] = True
+        _validate_summary_steps(summary.get("steps"), expected_suites, suite_results, problems)
+    elif strict_final:
+        problems.append("已啟用 --strict-final，offline-all-summary.json 缺少 steps 陣列")
+
     step_results_path = pathlib.Path(details["step_results_path"])
-    if step_results_path.exists():
+    if not step_results_path.exists():
+        if strict_final:
+            problems.append(f"已啟用 --strict-final，但缺少 run-meta/step-results.jsonl（{step_results_path}）")
+    else:
         details["step_results_checked"] = True
-        try:
-            raw_text = step_results_path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError) as exc:
-            problems.append(f"無法讀取 run-meta/step-results.jsonl：{exc}")
-            raw_text = None
-
-        if raw_text is not None:
-            lines = raw_text.splitlines()
-            rows: list[dict] = []
-            parse_ok = True
-            for idx, line in enumerate(lines, start=1):
-                if not line.strip():
-                    problems.append(f"step-results.jsonl 第 {idx} 行為空白行")
-                    parse_ok = False
-                    continue
-                try:
-                    row = json.loads(line)
-                except ValueError as exc:
-                    problems.append(f"step-results.jsonl 第 {idx} 行不是合法 JSON：{exc}")
-                    parse_ok = False
-                    continue
-                if not isinstance(row, dict):
-                    problems.append(f"step-results.jsonl 第 {idx} 行不是 JSON 物件")
-                    parse_ok = False
-                    continue
-                rows.append(row)
-
-            details["step_results_count"] = len(rows)
-            if parse_ok:
-                if len(rows) != 14:
-                    problems.append(f"step-results.jsonl 必須剛好為 14 筆，實際為 {len(rows)} 筆")
-                seen_names: set[str] = set()
-                for idx, row in enumerate(rows, start=1):
-                    name = row.get("name")
-                    row_ok = row.get("ok")
-                    row_rc = row.get("rc")
-                    if not isinstance(name, str) or not name:
-                        problems.append(f"step-results.jsonl 第 {idx} 行缺少有效 name")
-                        continue
-                    if name in seen_names:
-                        problems.append(f"step-results.jsonl 重複出現步驟：{name!r}")
-                        continue
-                    seen_names.add(name)
-                    if row_ok is not True:
-                        problems.append(f"step-results.jsonl {name!r} ok 必須為 true，實際為 {row_ok!r}")
-                    if not is_strict_int(row_rc) or row_rc != 0:
-                        problems.append(f"step-results.jsonl {name!r} rc 必須為 0，實際為 {row_rc!r}")
-                    if suite_results is not None and name in suite_results and isinstance(suite_results[name], dict):
-                        sr = suite_results[name]
-                        if row_ok != sr.get("ok") or row_rc != sr.get("rc"):
-                            problems.append(
-                                f"step-results.jsonl {name!r} (ok={row_ok!r}, rc={row_rc!r}) 與 suite_results (ok={sr.get('ok')!r}, rc={sr.get('rc')!r}) 不一致"
-                            )
-                missing_sr = sorted(set(REQUIRED_OFFLINE_SUITES) - seen_names)
-                if missing_sr:
-                    problems.append(f"step-results.jsonl 缺少套件：{missing_sr}")
+        details["step_results_count"] = _validate_step_results_jsonl(
+            step_results_path, expected_suites, suite_results, problems
+        )
 
     return {"ok": not problems, "problems": problems, "details": details}
 
@@ -499,7 +611,7 @@ def verify_ac5(
     """AC-5：受保護資源完整性與環境清潔（預設執行即時 check_clean_env.py clean & protected）。"""
     problems: list[str] = []
     details: dict = {
-        "mode": "injected-json" if skip_live_clean else "live",
+        "mode": "offline-replay" if skip_live_clean else "live",
         "baseline": str(baseline_path),
         "clean": {"rc": None, "ok": None, "checks": None},
         "protected": {"rc": None, "ok": None, "checks": None, "diffs": None},
@@ -584,19 +696,27 @@ def _check_audit_file(path: pathlib.Path, label: str, problems: list[str]) -> tu
     return True, last_line
 
 
-def verify_ac6(audit_dir: pathlib.Path, require_final_audit: bool) -> dict:
-    """AC-6：獨立審計報告追蹤（M1–M8 必檢，可選要求 audit-final.md）。"""
+def verify_ac6(
+    audit_dir: pathlib.Path,
+    require_final_audit: bool,
+    *,
+    strict_final: bool = False,
+    revision_audits: tuple[str, ...] = DEFAULT_REVISION_AUDITS,
+) -> dict:
+    """AC-6：獨立審計報告追蹤（M1–M8 必檢；--require-final-audit / --strict-final 強檢結案與修訂審計）。"""
     problems: list[str] = []
     milestones_info: dict[str, dict] = {}
     milestone_pass = True
+    require_final = require_final_audit or strict_final
+    dir_exists = audit_dir.is_dir()
 
-    if not audit_dir.is_dir():
+    if not dir_exists:
         problems.append(f"審計目錄不存在或不是目錄：{audit_dir}")
         milestone_pass = False
 
     for milestone, filename in MILESTONE_AUDITS:
         path = audit_dir / filename
-        if audit_dir.is_dir():
+        if dir_exists:
             ok, last_line = _check_audit_file(path, f"{milestone} ({filename})", problems)
         else:
             ok, last_line = False, None
@@ -619,26 +739,55 @@ def verify_ac6(audit_dir: pathlib.Path, require_final_audit: bool) -> dict:
         final_ok, final_last_line = _check_audit_file(
             final_path, f"Final Audit ({FINAL_AUDIT_FILENAME})", final_problems
         )
-        if require_final_audit:
+        if require_final:
             problems.extend(final_problems)
-    elif require_final_audit:
-        problems.append(f"已啟用 --require-final-audit，但缺少 {final_path}")
+    elif require_final:
+        flag_hint = "--strict-final" if strict_final and not require_final_audit else "--require-final-audit"
+        problems.append(f"已啟用 {flag_hint}，但缺少審計報告：Final Audit ({FINAL_AUDIT_FILENAME})（{final_path}）")
 
-    ac6_ok = milestone_pass and (final_ok if require_final_audit else True)
+    revision_info: dict[str, dict] = {}
+    revision_pass = True
+    if strict_final:
+        for filename in revision_audits:
+            rev_path = audit_dir / filename
+            if dir_exists:
+                ok, last_line = _check_audit_file(rev_path, f"Revision Audit ({filename})", problems)
+            else:
+                ok, last_line = False, None
+                problems.append(f"缺少審計報告：Revision Audit ({filename})（{rev_path}）")
+            revision_info[filename] = {
+                "file": filename,
+                "path": str(rev_path),
+                "ok": ok,
+                "last_line": last_line,
+            }
+            if not ok:
+                revision_pass = False
+
+    ac6_ok = (
+        milestone_pass
+        and (final_ok if require_final else True)
+        and (revision_pass if strict_final else True)
+    )
     details = {
         "audit_dir": str(audit_dir),
         "require_final_audit": require_final_audit,
+        "strict_final": strict_final,
         "milestone_pass": milestone_pass,
         "milestones": milestones_info,
         "final_audit_present": final_present,
         "final_audit_ok": final_ok,
         "final_audit_last_line": final_last_line,
+        "revision_audits_required": list(revision_audits) if strict_final else [],
+        "revision_audits_pass": revision_pass if strict_final else None,
+        "revision_audits": revision_info,
     }
     return {
         "ok": ac6_ok and not problems,
         "milestone_pass": milestone_pass,
         "final_audit_present": final_present,
         "final_audit_ok": final_ok,
+        "revision_audits_pass": revision_pass if strict_final else None,
         "problems": problems,
         "details": details,
     }
@@ -660,14 +809,21 @@ def check_all_ac(
     skip_live_clean: bool,
     clean_json: pathlib.Path | None,
     protected_json: pathlib.Path | None,
+    strict_final: bool = False,
+    revision_audits: tuple[str, ...] = DEFAULT_REVISION_AUDITS,
 ) -> dict:
     """執行 AC-1～AC-6 全案核對並回傳完整驗收矩陣字典。"""
     ac1 = verify_ac1(diag_glob, diag_conclusion)
-    ac2 = verify_ac2(offline_summary)
+    ac2 = verify_ac2(offline_summary, strict_final=strict_final)
     ac3 = verify_ac3(r_run, r_batch)
     ac4 = verify_ac4(f_run, f_batch, f_report)
     ac5 = verify_ac5(baseline, skip_live_clean, clean_json, protected_json)
-    ac6 = verify_ac6(audit_dir, require_final_audit)
+    ac6 = verify_ac6(
+        audit_dir,
+        require_final_audit,
+        strict_final=strict_final,
+        revision_audits=revision_audits,
+    )
 
     ac_map = {
         "AC-1": ac1,
@@ -684,8 +840,7 @@ def check_all_ac(
         and ac3["ok"]
         and ac4["ok"]
         and ac5["ok"]
-        and ac6["milestone_pass"]
-        and (ac6["final_audit_ok"] if require_final_audit else True)
+        and ac6["ok"]
     )
 
     all_problems: list[str] = []
@@ -697,7 +852,10 @@ def check_all_ac(
         "schema": "b2-ac-matrix-v1",
         "overall_ok": overall_ok,
         "ok": overall_ok,
+        "mode": "offline-replay" if skip_live_clean else "live",
         "require_final_audit": require_final_audit,
+        "strict_final": strict_final,
+        "revision_audits": list(revision_audits) if strict_final else [],
         "skip_live_clean": skip_live_clean,
         "ac": ac_map,
         "problems": all_problems,
@@ -726,6 +884,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="同時要求 audit-final.md 存在且最後一行為「審計結論：通過」",
     )
     parser.add_argument(
+        "--strict-final",
+        action="store_true",
+        help="嚴格結案模式：強制核對 run-meta/step-results.jsonl、audit-final.md 與全部適用修訂審計報告",
+    )
+    parser.add_argument(
+        "--revision-audits",
+        action="append",
+        default=None,
+        help="選填：覆寫 --strict-final 模式下必檢之修訂審計報告檔名（支援逗號分隔或重複指定）",
+    )
+    parser.add_argument(
         "--skip-live-clean",
         action="store_true",
         help="跳過即時 check_clean_env.py clean/protected，改讀 --clean-json 與 --protected-json（僅供單元測試）",
@@ -733,6 +902,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--clean-json", default=None, help="搭配 --skip-live-clean 注入 clean 結果 JSON")
     parser.add_argument("--protected-json", default=None, help="搭配 --skip-live-clean 注入 protected 結果 JSON")
     return parser
+
+
+def _parse_revision_audits(raw_values: list[str] | None, parser: argparse.ArgumentParser) -> tuple[str, ...]:
+    """解析 --revision-audits 參數（支援逗號分隔或重複指定）。"""
+    if raw_values is None:
+        return DEFAULT_REVISION_AUDITS
+    parsed: list[str] = []
+    seen: set[str] = set()
+    for raw in raw_values:
+        if not isinstance(raw, str) or not raw.strip():
+            parser.error("--revision-audits 不可為空白")
+        parts = [p.strip() for p in raw.split(",")]
+        if any(not p for p in parts):
+            parser.error("--revision-audits 不可含空白項目")
+        for part in parts:
+            if part not in seen:
+                seen.add(part)
+                parsed.append(part)
+    if not parsed:
+        parser.error("--revision-audits 不可為空清單")
+    return tuple(parsed)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -763,6 +953,8 @@ def main(argv: list[str] | None = None) -> int:
         if val is not None and not val.strip():
             parser.error(f"{opt_name} 不可為空白")
 
+    revision_audits = _parse_revision_audits(args.revision_audits, parser)
+
     if args.skip_live_clean:
         if args.clean_json is None or args.protected_json is None:
             parser.error("使用 --skip-live-clean 時必須同時提供 --clean-json 與 --protected-json")
@@ -784,6 +976,8 @@ def main(argv: list[str] | None = None) -> int:
         skip_live_clean=bool(args.skip_live_clean),
         clean_json=pathlib.Path(args.clean_json).resolve() if args.clean_json is not None else None,
         protected_json=pathlib.Path(args.protected_json).resolve() if args.protected_json is not None else None,
+        strict_final=bool(args.strict_final),
+        revision_audits=revision_audits,
     )
 
     rendered = json.dumps(payload, ensure_ascii=False, indent=2)

@@ -9,6 +9,7 @@ Usage:
   python3 -I -B 2026-12-04_B2計畫/驗收/tests/test_check_all_ac.py -v
   python3 -I -B -m unittest discover -s 2026-12-04_B2計畫/驗收/tests -p 'test_*.py' -v
 """
+import hashlib
 import importlib.util
 import json
 import os
@@ -29,7 +30,8 @@ Q4_DOC_PATH = PLAN_DIR / "Q4_第一筆任務草稿.md"
 VALID_REPLY_FIXTURE = PLAN_DIR / "F階段" / "tests" / "fixtures" / "valid_reply.txt"
 
 Q4_TASK_SHA256 = "f70772c2598851567b73251c92db56ad567870c76363bf5dee98e3c6741eb9b5"
-REQUIRED_OFFLINE_SUITES = (
+EXPECTED_MODEL = "qwen3.6:35b-mlx"
+REQUIRED_OFFLINE_SUITES_14 = (
     "syntax_check",
     "cleanup_tests",
     "fcheck_tests",
@@ -45,6 +47,12 @@ REQUIRED_OFFLINE_SUITES = (
     "b2_offline_tests",
     "e2e_offline_tests",
 )
+REQUIRED_OFFLINE_SUITES_17 = REQUIRED_OFFLINE_SUITES_14 + (
+    "check_r_run_tests",
+    "check_f_run_tests",
+    "check_all_ac_tests",
+)
+REQUIRED_OFFLINE_SUITES = REQUIRED_OFFLINE_SUITES_14
 MILESTONE_AUDITS = (
     ("M1", "audit-m1-r2.md"),
     ("M2", "audit-m2-r1.md"),
@@ -54,6 +62,12 @@ MILESTONE_AUDITS = (
     ("M6", "audit-m6-r2.md"),
     ("M7", "audit-m7-r2.md"),
     ("M8", "audit-m8-r1.md"),
+)
+DEFAULT_REVISION_AUDITS = (
+    "audit-m2-sqlite-rev-r2.md",
+    "audit-m2-diag-rev-r2.md",
+    "audit-m3-design-r2.md",
+    "audit-m8-f4-rev-r2.md",
 )
 EXPECTED_AUTH_FILES_F = (
     "b2.sh",
@@ -138,22 +152,29 @@ def build_diag_fixtures(base_dir: pathlib.Path) -> tuple[str, pathlib.Path]:
     return str(diag_runs_dir / "D-S*-20261209-08000*"), conc_path
 
 
-def build_offline_fixtures(base_dir: pathlib.Path, *, with_step_results: bool = True) -> pathlib.Path:
-    """建立合法 14 套離線全回歸摘要與可選 run-meta/step-results.jsonl。"""
-    m9_dir = base_dir / "m9-runs"
+def build_offline_fixtures(
+    base_dir: pathlib.Path,
+    *,
+    suites: tuple[str, ...] = REQUIRED_OFFLINE_SUITES_14,
+    with_step_results: bool = True,
+    target_dir_name: str = "m9-runs",
+) -> pathlib.Path:
+    """建立離線全回歸摘要與可選 run-meta/step-results.jsonl。"""
+    m9_dir = base_dir / target_dir_name
     m9_dir.mkdir(parents=True, exist_ok=True)
-    suite_results = {name: {"ok": True, "rc": 0} for name in REQUIRED_OFFLINE_SUITES}
+    suite_results = {name: {"ok": True, "rc": 0} for name in suites}
     steps = [
         {"name": name, "cmd": f"echo {name}", "rc": 0, "ok": True, "elapsed_s": 0.1, "log": f"{name}.log"}
-        for name in REQUIRED_OFFLINE_SUITES
+        for name in suites
     ]
+    count = len(suites)
     summary_path = m9_dir / "offline-all-summary.json"
     summary_path.write_text(
         json.dumps(
             {
                 "all_ok": True,
-                "total": 14,
-                "passed": 14,
+                "total": count,
+                "passed": count,
                 "failed": 0,
                 "failed_steps": [],
                 "suite_results": suite_results,
@@ -280,6 +301,15 @@ def build_r_fixtures(base_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
     return run_dir, batch_dir
 
 
+def _write_tree_sha(root_dir: pathlib.Path, sha_file: pathlib.Path) -> None:
+    lines = []
+    for p in sorted(root_dir.rglob("*")):
+        if p.is_file():
+            digest = hashlib.sha256(p.read_bytes()).hexdigest()
+            lines.append(f"{digest}  {p.relative_to(root_dir)}")
+    sha_file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
 def build_f_fixtures(base_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path, pathlib.Path]:
     """建立最小合法 F run、F batch 與 B2_F驗收報告.md 夾具。"""
     run_id = "F-20261209-160000"
@@ -288,10 +318,14 @@ def build_f_fixtures(base_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
     batch_dir = base_dir / "b2" / "batches" / batch_id
     ev_dir = run_dir / "evidence"
     f2_ui = ev_dir / "F2-ui"
+    f2_sess_attempt = ev_dir / "F2-session" / "attempt-1"
     f3_dir = ev_dir / "F3"
-    m1_dir = f3_dir / "m1-trajectory" / "trajectory-exports" / "openclaw-trajectory-test"
-    m3_dir = f3_dir / "m3-claude-jsonl" / "projects" / "-tmp-lab-work"
+    m1_root = f3_dir / "m1-trajectory"
+    m1_dir = m1_root / "trajectory-exports" / "openclaw-trajectory-test"
+    m3_root = f3_dir / "m3-claude-jsonl"
+    m3_dir = m3_root / "projects" / "-tmp-lab-work"
     f2_ui.mkdir(parents=True, exist_ok=True)
+    f2_sess_attempt.mkdir(parents=True, exist_ok=True)
     m1_dir.mkdir(parents=True, exist_ok=True)
     m3_dir.mkdir(parents=True, exist_ok=True)
     batch_dir.mkdir(parents=True, exist_ok=True)
@@ -343,7 +377,7 @@ def build_f_fixtures(base_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
             {
                 "stage": "F",
                 "files": {rel: f"{idx:064x}" for idx, rel in enumerate(EXPECTED_AUTH_FILES_F, start=1)},
-                "environment": {"model": "qwen3.6:35b-mlx"},
+                "environment": {"model": EXPECTED_MODEL},
             },
             ensure_ascii=False,
         )
@@ -393,14 +427,42 @@ def build_f_fixtures(base_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
         + "\n",
         encoding="utf-8",
     )
+    session_rows = [
+        {"type": "user", "isSidechain": False, "sessionId": session_id, "message": {"role": "user", "content": task_text}},
+        {
+            "type": "assistant",
+            "isSidechain": False,
+            "sessionId": session_id,
+            "message": {
+                "id": "msg_f2_1",
+                "role": "assistant",
+                "model": EXPECTED_MODEL,
+                "stop_reason": "end_turn",
+                "content": [{"type": "text", "text": reply_text.strip()}],
+            },
+        },
+    ]
+    session_jsonl_text = "\n".join(json.dumps(r, ensure_ascii=False) for r in session_rows) + "\n"
+    (f2_sess_attempt / f"{session_id}.jsonl").write_text(session_jsonl_text, encoding="utf-8")
     (f3_dir / "session-key.txt").write_text(session_key + "\n", encoding="utf-8")
     (f3_dir / "process-tree.txt").write_text("PID CMD\n1 node\n", encoding="utf-8")
     (f3_dir / "gateway.log").write_text("gateway ready\n", encoding="utf-8")
-    (f3_dir / "ollama.log").write_text("ollama ready\n", encoding="utf-8")
-    (m3_dir / f"{session_id}.jsonl").write_text(
-        json.dumps({"type": "user", "isSidechain": False, "message": {"role": "user", "content": task_text}}, ensure_ascii=False) + "\n",
+    (f3_dir / "ollama.log").write_text(
+        "\n".join(
+            [
+                'time=2026-12-09T16:00:00.000+08:00 level=INFO source=routes.go:2574 msg="Listening on 127.0.0.1:11439"',
+                '[GIN] 2026/12/09 - 16:00:15 | 200 |    7.19s |       127.0.0.1 | POST     "/v1/messages"',
+                '[GIN] 2026/12/09 - 16:01:10 | 200 |   14.49s |       127.0.0.1 | POST     "/v1/messages?beta=true"',
+            ]
+        )
+        + "\n",
         encoding="utf-8",
     )
+    (m3_dir / f"{session_id}.jsonl").write_text(
+        session_jsonl_text,
+        encoding="utf-8",
+    )
+    _write_tree_sha(m3_root, f3_dir / "m3-claude-jsonl.container.sha")
     (m1_dir / "manifest.json").write_text(
         json.dumps({"traceSchema": "openclaw-trajectory", "schemaVersion": 1, "sessionId": session_id, "sessionKey": session_key, "eventCount": 3}) + "\n",
         encoding="utf-8",
@@ -411,6 +473,7 @@ def build_f_fixtures(base_dir: pathlib.Path) -> tuple[pathlib.Path, pathlib.Path
         {"traceSchema": "openclaw-trajectory", "schemaVersion": 1, "sessionId": session_id, "sessionKey": session_key, "source": "transcript", "type": "assistant.message", "seq": 3, "sourceSeq": 2, "entryId": "e2", "data": {"message": {"role": "assistant", "content": [{"type": "text", "text": reply_text.strip()}]}}},
     ]
     (m1_dir / "events.jsonl").write_text("\n".join(json.dumps(e, ensure_ascii=False) for e in events) + "\n", encoding="utf-8")
+    _write_tree_sha(m1_root, f3_dir / "m1-trajectory.container.sha")
     (f3_dir / "reply-check.json").write_text(
         json.dumps({"ok": True, "normalized_equal": True, "problems": []}) + "\n",
         encoding="utf-8",
@@ -730,6 +793,190 @@ class TestCheckAllAC(unittest.TestCase):
 
         rc3, _, _ = run_cli(*self._base_args(), "--out", "   ")
         self.assertEqual(rc3, 2)
+
+        rc4, _, _ = run_cli(*self._base_args(), "--revision-audits", "   ")
+        self.assertEqual(rc4, 2)
+
+        rc5, _, _ = run_cli(*self._base_args(), "--revision-audits", "a.md,")
+        self.assertEqual(rc5, 2)
+
+    # @bdd-scenario: UC-3
+    def _populate_strict_final_audits(self) -> None:
+        (self.audit_dir / "audit-final.md").write_text("# Final Audit\n\n審計結論：通過\n", encoding="utf-8")
+        for rev_file in DEFAULT_REVISION_AUDITS:
+            (self.audit_dir / rev_file).write_text(f"# {rev_file}\n\n審計結論：通過\n", encoding="utf-8")
+
+    # @bdd-scenario: UC-3
+    def test_strict_final_pass_and_offline_replay_mode_marker(self):
+        self._populate_strict_final_audits()
+        rc, data, stderr = run_cli(*self._base_args(), "--strict-final")
+        self.assertEqual(rc, 0, f"stderr={stderr} data={data}")
+        self.assertTrue(data["overall_ok"])
+        self.assertTrue(data["strict_final"])
+        self.assertEqual(data["mode"], "offline-replay")
+        self.assertEqual(data["ac"]["AC-5"]["details"]["mode"], "offline-replay")
+        self.assertEqual(data["ac"]["AC-2"]["details"]["suite_profile"], "14-legacy")
+        self.assertTrue(data["ac"]["AC-2"]["details"]["step_results_checked"])
+        self.assertTrue(data["ac"]["AC-6"]["final_audit_ok"])
+        self.assertTrue(data["ac"]["AC-6"]["revision_audits_pass"])
+
+    # @bdd-scenario: UC-3
+    def test_strict_final_failures_missing_artifacts(self):
+        self._populate_strict_final_audits()
+
+        with self.subTest(case="missing_step_results"):
+            sr_path = self.offline_summary.parent / "run-meta" / "step-results.jsonl"
+            backup = sr_path.read_text(encoding="utf-8")
+            sr_path.unlink()
+            rc, data, _ = run_cli(*self._base_args(), "--strict-final")
+            self.assertEqual(rc, 1)
+            self._assert_only_failed(data, "AC-2")
+            self.assertFalse(data["ac"]["AC-2"]["details"]["step_results_checked"])
+            self.assertTrue(
+                any("step-results.jsonl" in p for p in data["ac"]["AC-2"]["problems"]),
+                data["ac"]["AC-2"]["problems"],
+            )
+            sr_path.write_text(backup, encoding="utf-8")
+
+        with self.subTest(case="missing_final_audit"):
+            final_path = self.audit_dir / "audit-final.md"
+            final_path.unlink()
+            rc, data, _ = run_cli(*self._base_args(), "--strict-final")
+            self.assertEqual(rc, 1)
+            self._assert_only_failed(data, "AC-6")
+            self.assertFalse(data["ac"]["AC-6"]["final_audit_present"])
+            self.assertTrue(
+                any("audit-final.md" in p for p in data["ac"]["AC-6"]["problems"]),
+                data["ac"]["AC-6"]["problems"],
+            )
+            final_path.write_text("# Final Audit\n\n審計結論：通過\n", encoding="utf-8")
+
+        with self.subTest(case="missing_one_revision_audit"):
+            target_rev = DEFAULT_REVISION_AUDITS[2]
+            rev_path = self.audit_dir / target_rev
+            rev_path.unlink()
+            rc, data, _ = run_cli(*self._base_args(), "--strict-final")
+            self.assertEqual(rc, 1)
+            self._assert_only_failed(data, "AC-6")
+            self.assertFalse(data["ac"]["AC-6"]["revision_audits_pass"])
+            self.assertTrue(
+                any(target_rev in p for p in data["ac"]["AC-6"]["problems"]),
+                data["ac"]["AC-6"]["problems"],
+            )
+            rev_path.write_text(f"# {target_rev}\n\n審計結論：通過\n", encoding="utf-8")
+
+        with self.subTest(case="revision_audit_not_passed"):
+            target_rev = DEFAULT_REVISION_AUDITS[0]
+            rev_path = self.audit_dir / target_rev
+            rev_path.write_text(f"# {target_rev}\n\n審計結論：需修正\n", encoding="utf-8")
+            rc, data, _ = run_cli(*self._base_args(), "--strict-final")
+            self.assertEqual(rc, 1)
+            self._assert_only_failed(data, "AC-6")
+            self.assertTrue(
+                any(target_rev in p for p in data["ac"]["AC-6"]["problems"]),
+                data["ac"]["AC-6"]["problems"],
+            )
+            rev_path.write_text(f"# {target_rev}\n\n審計結論：通過\n", encoding="utf-8")
+
+        with self.subTest(case="custom_revision_audits_override"):
+            (self.audit_dir / "custom-rev-1.md").write_text("# c1\n\n審計結論：通過\n", encoding="utf-8")
+            rc_fail, data_fail, _ = run_cli(
+                *self._base_args(),
+                "--strict-final",
+                "--revision-audits",
+                "custom-rev-1.md,custom-rev-2.md",
+            )
+            self.assertEqual(rc_fail, 1)
+            self._assert_only_failed(data_fail, "AC-6")
+            self.assertTrue(
+                any("custom-rev-2.md" in p for p in data_fail["ac"]["AC-6"]["problems"]),
+                data_fail["ac"]["AC-6"]["problems"],
+            )
+
+            (self.audit_dir / "custom-rev-2.md").write_text("# c2\n\n審計結論：通過\n", encoding="utf-8")
+            rc_ok, data_ok, _ = run_cli(
+                *self._base_args(),
+                "--strict-final",
+                "--revision-audits",
+                "custom-rev-1.md",
+                "--revision-audits",
+                "custom-rev-2.md",
+            )
+            self.assertEqual(rc_ok, 0, data_ok)
+            self.assertTrue(data_ok["overall_ok"])
+            self.assertEqual(data_ok["revision_audits"], ["custom-rev-1.md", "custom-rev-2.md"])
+
+    # @bdd-scenario: UC-3
+    def test_default_mode_backward_compatible_without_step_results_or_final_audits(self):
+        sr_path = self.offline_summary.parent / "run-meta" / "step-results.jsonl"
+        sr_path.unlink()
+        rc, data, stderr = run_cli(*self._base_args())
+        self.assertEqual(rc, 0, f"stderr={stderr} data={data}")
+        self.assertTrue(data["overall_ok"])
+        self.assertFalse(data["strict_final"])
+        self.assertFalse(data["ac"]["AC-2"]["details"]["step_results_checked"])
+        self.assertFalse(data["ac"]["AC-6"]["final_audit_present"])
+
+    # @bdd-scenario: UC-4
+    def test_ac2_suite_profiles_14_legacy_17_full_and_invalid_sets(self):
+        with self.subTest(case="accept_14_legacy"):
+            rc, data, stderr = run_cli(*self._base_args())
+            self.assertEqual(rc, 0, f"stderr={stderr} data={data}")
+            self.assertEqual(data["ac"]["AC-2"]["details"]["suite_profile"], "14-legacy")
+
+        with self.subTest(case="accept_17_full"):
+            summary_17 = build_offline_fixtures(
+                self.tmp,
+                suites=REQUIRED_OFFLINE_SUITES_17,
+                with_step_results=True,
+                target_dir_name="m9-runs-17",
+            )
+            args = self._base_args()
+            args[args.index("--offline-summary") + 1] = str(summary_17)
+            rc, data, stderr = run_cli(*args)
+            self.assertEqual(rc, 0, f"stderr={stderr} data={data}")
+            self.assertTrue(data["overall_ok"])
+            self.assertEqual(data["ac"]["AC-2"]["details"]["suite_profile"], "17-full")
+            self.assertEqual(data["ac"]["AC-2"]["details"]["step_results_count"], 17)
+
+        with self.subTest(case="reject_15_suites_partial_set"):
+            summary_15 = build_offline_fixtures(
+                self.tmp,
+                suites=REQUIRED_OFFLINE_SUITES_14 + ("check_r_run_tests",),
+                with_step_results=True,
+                target_dir_name="m9-runs-15",
+            )
+            args = self._base_args()
+            args[args.index("--offline-summary") + 1] = str(summary_15)
+            rc, data, _ = run_cli(*args)
+            self.assertEqual(rc, 1)
+            self._assert_only_failed(data, "AC-2")
+            self.assertIsNone(data["ac"]["AC-2"]["details"]["suite_profile"])
+            self.assertTrue(
+                any("不符合 14-legacy 或 17-full" in p for p in data["ac"]["AC-2"]["problems"]),
+                data["ac"]["AC-2"]["problems"],
+            )
+
+        with self.subTest(case="reject_wrong_suite_name_even_if_count_14"):
+            wrong_14 = REQUIRED_OFFLINE_SUITES_14[:-1] + ("wrong_suite_name",)
+            summary_wrong = build_offline_fixtures(
+                self.tmp,
+                suites=wrong_14,
+                with_step_results=True,
+                target_dir_name="m9-runs-wrong",
+            )
+            args = self._base_args()
+            args[args.index("--offline-summary") + 1] = str(summary_wrong)
+            rc, data, _ = run_cli(*args)
+            self.assertEqual(rc, 1)
+            self._assert_only_failed(data, "AC-2")
+            self.assertIsNone(data["ac"]["AC-2"]["details"]["suite_profile"])
+            self.assertIn("e2e_offline_tests", data["ac"]["AC-2"]["details"]["missing_suites"])
+            self.assertIn("wrong_suite_name", data["ac"]["AC-2"]["details"]["extra_suites"])
+            self.assertTrue(
+                any("不符合 14-legacy 或 17-full" in p for p in data["ac"]["AC-2"]["problems"]),
+                data["ac"]["AC-2"]["problems"],
+            )
 
 
 if __name__ == "__main__":
