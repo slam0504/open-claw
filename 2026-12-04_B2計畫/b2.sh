@@ -447,7 +447,7 @@ b2sh_r3() {
     mkdir -p $ad
     b2_run /usr/bin/timeout 15 $D exec $CID cat /tmp/lab/home/.claude/projects/-tmp-lab-work/$sid.jsonl > $ad/$sid.jsonl 2> $ad/read.err || print -r -- "docker exec cat 失敗" >> $ad/read.err
     rc=0
-    $PY $TOOLS check-turn $ad/$sid.jsonl $sid $NONCE $EV/R3.task.txt $EV/R3-ui/reply.txt > $ad/check.json 2> $ad/check.err || rc=$?
+    $PY $TOOLS check-turn $ad/$sid.jsonl $sid $NONCE $EV/R3.task.txt $EV/R3-ui/reply.txt --expected-model $MODEL > $ad/check.json 2> $ad/check.err || rc=$?
     if (( rc == 0 )); then ok=1; break; fi
     if (( n < R3_TRIES )); then sleep $R3_RETRY_GAP; fi
   done
@@ -646,7 +646,7 @@ b2sh_f2() {
     mkdir -p $ad
     b2_run /usr/bin/timeout 15 $D exec $CID cat /tmp/lab/home/.claude/projects/-tmp-lab-work/$sid.jsonl > $ad/$sid.jsonl 2> $ad/read.err || print -r -- "docker exec cat 失敗" >> $ad/read.err
     rc=0
-    $PY $TOOLS check-turn $ad/$sid.jsonl $sid - $EV/F2.task.txt $EV/F2-ui/reply.txt --match-task-file $EV/F2.task.txt --task-sha256 $TASK_SHA256 > $ad/check.json 2> $ad/check.err || rc=$?
+    $PY $TOOLS check-turn $ad/$sid.jsonl $sid - $EV/F2.task.txt $EV/F2-ui/reply.txt --match-task-file $EV/F2.task.txt --task-sha256 $TASK_SHA256 --expected-model $MODEL > $ad/check.json 2> $ad/check.err || rc=$?
     if (( rc == 0 )); then ok=1; break; fi
     if (( n < R3_TRIES )); then sleep $R3_RETRY_GAP; fi
   done

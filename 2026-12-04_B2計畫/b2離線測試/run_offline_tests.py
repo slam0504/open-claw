@@ -32,7 +32,10 @@ RUNS = ROOT / ".scratch" / "b2-offline" / "runs"
 TOOLS = PLAN / "b2_tools.py"
 BASELINE = ROOT / "2026-12-04_ACPX小實驗" / "證據" / "官方doctor.json"
 NONCE = "B2R-harness"
-ENV = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
+_PY_BIN_DIR = str(pathlib.Path(sys.executable).resolve().parent)
+_CUR_PATH = os.environ.get("PATH", "")
+_EFF_PATH = _CUR_PATH if _PY_BIN_DIR in _CUR_PATH.split(":") else (f"{_PY_BIN_DIR}:{_CUR_PATH}" if _CUR_PATH else _PY_BIN_DIR)
+ENV = dict(os.environ, PATH=_EFF_PATH, PYTHONDONTWRITEBYTECODE="1")
 T, I = signal.SIGTERM, signal.SIGINT
 
 
@@ -554,7 +557,7 @@ def turn_rows(sid=SID, task=TASK8, reply=REPLY_MD, model=MODEL8):
     ]   # 行號：user＝2、api-request-blob＝4、thinking＝5、text（end_turn）＝6
 
 
-def run_turn(work, name, rows, ui=REPLY_UI, task=TASK8, sid=SID, fname=None, raw=None, ui_file=True, task_file=True):
+def run_turn(work, name, rows, ui=REPLY_UI, task=TASK8, sid=SID, fname=None, raw=None, ui_file=True, task_file=True, extra=()):
     d = work / name
     d.mkdir()
     sess = d / (fname or f"{sid}.jsonl")
@@ -567,7 +570,7 @@ def run_turn(work, name, rows, ui=REPLY_UI, task=TASK8, sid=SID, fname=None, raw
         tf.write_text(task, encoding="utf-8")
     if ui_file:
         uf.write_text(ui, encoding="utf-8")
-    rc, j, _, _ = tool("check-turn", sess, sid, NONCE8, tf, uf)
+    rc, j, _, _ = tool("check-turn", sess, sid, NONCE8, tf, uf, *extra)
     return rc, j
 
 
@@ -609,6 +612,40 @@ def sc_v8_check_turn():
     c("基本案例：user_line＝2（不是 api-request-blob 的第 4 行）、assistant_line＝6", j["user_line"] == 2 and j["assistant_line"] == 6)
     c("基本案例：model、stop_reason、回覆全文、逐字相同", j["model"] == MODEL8 and j["stop_reason"] == "end_turn" and j["record_reply"] == REPLY_UI
       and j["ui_reply"] == REPLY_UI and j["normalized_equal"] and j["exact_equal"])
+    # @bdd-scenario: UC-1
+    c("未傳 --expected-model 維持既有行為：expected_model 為 None、model_check 為 skipped",
+      j.get("expected_model") is None and j.get("model_check") == "skipped")
+
+    # @bdd-scenario: UC-1
+    rc, j = run_turn(work, "expected_model_ok", turn_rows(reply=REPLY_UI), ui=REPLY_UI, extra=("--expected-model", MODEL8))
+    c("--expected-model 相符正例：結束碼 0、ok、model_check=ok",
+      rc == 0 and j["ok"] and j["model"] == MODEL8 and j["expected_model"] == MODEL8 and j["model_check"] == "ok")
+
+    rows = turn_rows(reply=REPLY_UI)
+    del rows[5]["message"]["model"]
+    rc, j = run_turn(work, "expected_model_missing_none", rows, ui=REPLY_UI, extra=("--expected-model", MODEL8))
+    c("--expected-model 反例（end_turn 缺 model）：exit 1、model_check=missing 且 problems 明確指出缺少 model",
+      rc == 1 and j["ok"] is False and j["model"] is None and j["model_check"] == "missing" and "缺少 model" in probs(j))
+
+    rows = turn_rows(reply=REPLY_UI)
+    rows[5]["message"]["model"] = ""
+    rc, j = run_turn(work, "expected_model_missing_empty", rows, ui=REPLY_UI, extra=("--expected-model", MODEL8))
+    c("--expected-model 反例（end_turn model 為空字串）：exit 1、model_check=missing 且 problems 明確指出缺少 model",
+      rc == 1 and j["ok"] is False and j["model_check"] == "missing" and "缺少 model" in probs(j))
+
+    rc, j = run_turn(work, "expected_model_wrong", turn_rows(reply=REPLY_UI, model="offline-other-model"), ui=REPLY_UI, extra=("--expected-model", MODEL8))
+    c("--expected-model 反例（錯模型 offline-other-model）：exit 1、model_check=mismatch 且 problems 指出 model 不符",
+      rc == 1 and j["ok"] is False and j["model"] == "offline-other-model" and j["expected_model"] == MODEL8
+      and j["model_check"] == "mismatch" and "model 不符" in probs(j) and "offline-other-model" in probs(j))
+
+    rows = turn_rows(reply=REPLY_UI)
+    rows[4]["message"]["model"] = "offline-other-model"
+    rc, j = run_turn(work, "expected_model_conflict", rows, ui=REPLY_UI, extra=("--expected-model", MODEL8))
+    c("--expected-model 反例（同 message.id 片段模型矛盾）：exit 1、model_check=conflict 且 problems 指出彼此矛盾",
+      rc == 1 and j["ok"] is False and j["model_check"] == "conflict" and "彼此矛盾" in probs(j))
+
+    rc, _, _, err = tool("check-turn", work / "basic" / f"{SID}.jsonl", SID, NONCE8, work / "basic" / "task.txt", work / "basic" / "ui_reply.txt", "--expected-model", "")
+    c("--expected-model 空字串參數：結束碼 2", rc == 2 and "不可為空" in err)
 
     rc, j = run_turn(work, "md_list", turn_rows())
     c("清單符號差異：通過，normalized_equal 為真、exact_equal 為假", rc == 0 and j["normalized_equal"] and not j["exact_equal"])
@@ -770,6 +807,29 @@ def sc_v8_check_turn():
         c("真實檔案：送件端回覆多一句則不通過", rc == 1)
         rc, j, _, _ = tool("check-turn", real, real.stem, nonce.replace("B2R", "B2X"), d / "task.txt", d / "ui.txt")
         c("真實檔案：代碼不在任務檔與回覆內則不通過", rc == 1)
+
+    # @bdd-scenario: UC-1
+    f_runs = sorted((ROOT / ".scratch" / "b2" / "runs").glob("F-20261209-*"))
+    if not f_runs:
+        checks.append(("略過（未驗證）：.scratch/b2/runs/F-20261209-* 不存在，無法重驗四筆歷史 F 回合", True))
+    else:
+        c("歷史 F 回合數應為 4 筆（F-20261209-*）", len(f_runs) == 4)
+        for fr in f_runs:
+            ev = fr / "evidence"
+            res_json = json.loads((ev / "F2-ui" / "result.json").read_text(encoding="utf-8"))
+            fsid = res_json["task"]["acpx_session_id"]
+            fsha = res_json["task"]["task_sha256"]
+            fsess = ev / "F2-session" / "attempt-1" / f"{fsid}.jsonl"
+            ftask = ev / "F2.task.txt"
+            freply = ev / "F2-ui" / "reply.txt"
+            rc, j, _, _ = tool("check-turn", fsess, fsid, "-", ftask, freply,
+                               "--match-task-file", ftask, "--task-sha256", fsha,
+                               "--expected-model", "qwen3.6:35b-mlx")
+            c(f"歷史 F 回合重驗（{fr.name}）：--expected-model qwen3.6:35b-mlx 通過",
+              rc == 0 and j is not None and j.get("ok") is True
+              and j.get("model") == "qwen3.6:35b-mlx"
+              and j.get("expected_model") == "qwen3.6:35b-mlx"
+              and j.get("model_check") == "ok")
     return [(dict(name="tools_v8_check_turn", rc=None), checks)]
 
 
@@ -1519,7 +1579,7 @@ TOKEN_H = "0123456789abcdef0123456789abcdef0123456789abcdef"   # harness.zsh 的
 
 def h_session_file(work, sid=HSID, rows=None):
     d = lab(work) / "home" / ".claude" / "projects" / "-tmp-lab-work"
-    put(d / f"{sid}.jsonl", jl(rows if rows is not None else turn_rows(sid=sid, task=HTASK, reply=HREPLY_MD)))
+    put(d / f"{sid}.jsonl", jl(rows if rows is not None else turn_rows(sid=sid, task=HTASK, reply=HREPLY_MD, model=b2_const("MODEL"))))
 
 
 def h_env(name, **over):
@@ -1627,7 +1687,7 @@ def sc_h_r3():
     # A2.6 的 b2.sh 端：紀錄屬於別的工作階段（檔名對、內容的 sessionId 不同）
     add("h_r3_other_session", lambda r: [("退出碼 1", r["rc"] == 1), r3(False)(r),
                                          ("判定指出 sessionId 不符", any("sessionId" in p for x in attempts(r) for p in attempt_check(x).get("problems", []))), gone(r)],
-        prep_kw=dict(rows=turn_rows(sid=HSID2, task=HTASK, reply=HREPLY_MD)))
+        prep_kw=dict(rows=turn_rows(sid=HSID2, task=HTASK, reply=HREPLY_MD, model=b2_const("MODEL"))))
 
     # 紀錄晚幾秒才寫完：重試後通過，各次嘗試都保留
     def late(r):

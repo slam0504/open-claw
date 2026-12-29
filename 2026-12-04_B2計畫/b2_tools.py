@@ -21,7 +21,7 @@
   mask <token 檔> <路徑...>                      把檔案中的 token 換成 <MASKED_TOKEN>
   summary <工作目錄> <原始退出碼> <最終退出碼> <清理失敗旗標> <是否到達 R5> [--stage R|F] [--format-json <path>] [--close-json <path>]
          必要步驟：前置 R-auth、R0；串接 R1、R2、R3、R4-reply；證據保存 R4（F 階段為 F-auth、F0–F5）。工作目錄有 auth-result.json 與 env.json 時，另輸出「授權」「環境」
-  check-turn <session_jsonl> <session_id> <nonce> <task_file> <ui_reply_file> [--match-task-file <task.txt>] [--task-sha256 <hex>]
+  check-turn <session_jsonl> <session_id> <nonce> <task_file> <ui_reply_file> [--match-task-file <task.txt>] [--task-sha256 <hex>] [--expected-model <model>]
                                                  R3／F2 判定：同一工作階段紀錄的本次 user 訊息與回覆，並與送件端回覆核對（規格 4.2）
   check-gateway-reply <trajectory_root> <nonce> <ui_reply_file> <session_key> <ui_result_json> [--match-task-file <task.txt>] [--task-sha256 <hex>]
                                                  R4-reply／F3-reply：依匯出格式辨識本次工作階段、本次回合的 assistant 回覆全文，與送件端回覆（正規化後）相等
@@ -698,12 +698,16 @@ def read_text_file(path, label, problems):
 
 def check_turn(*raw_args):
     try:
-        pos, opts = _parse_flags(list(raw_args), {"--match-task-file", "--task-sha256"})
+        pos, opts = _parse_flags(list(raw_args), {"--match-task-file", "--task-sha256", "--expected-model"})
     except ValueError as e:
         print(f"check-turn 參數錯誤：{e}", file=sys.stderr)
         return 2
     match_file = opts.get("--match-task-file")
     task_sha256 = opts.get("--task-sha256")
+    expected_model = opts.get("--expected-model")
+    if expected_model is not None and not expected_model.strip():
+        print("check-turn：--expected-model 不可為空字串", file=sys.stderr)
+        return 2
     if task_sha256 is not None and match_file is None:
         print("check-turn：--task-sha256 必須搭配 --match-task-file 使用", file=sys.stderr)
         return 2
@@ -730,7 +734,8 @@ def check_turn(*raw_args):
     problems = []
     res = {"ok": False, "problems": problems, "user_line": None, "assistant_line": None, "record_reply": None, "ui_reply": None,
            "normalized_equal": False, "exact_equal": False, "model": None, "stop_reason": None,
-           "unparseable_before_user": 0, "unparseable_after_user": 0}
+           "unparseable_before_user": 0, "unparseable_after_user": 0,
+           "expected_model": expected_model, "model_check": "skipped" if expected_model is None else None}
     match_task = None
     if match_file is not None:
         match_task = _load_match_task(match_file, task_sha256, problems)
@@ -805,6 +810,29 @@ def check_turn(*raw_args):
                     parts = [(n, o) for n, o in after if o["message"].get("id") == mid]
                 if any(o.get("sessionId") != session_id for _, o in parts) or rows[[n for n, _ in rows].index(u)][1].get("sessionId") != session_id:
                     problems.append("用到的行（user 訊息或回覆）缺少 sessionId，或不等於頁面取得的 acpx_session_id")
+                if expected_model is not None:
+                    end_model = msg.get("model")
+                    end_missing = not isinstance(end_model, str) or not end_model.strip()
+                    part_models = [
+                        o_part["message"].get("model")
+                        for _, o_part in parts
+                        if o_part["message"].get("model") is not None
+                        and (not isinstance(o_part["message"].get("model"), str) or o_part["message"].get("model").strip() != "")
+                    ]
+                    distinct_models = sorted({str(m) for m in part_models})
+                    if len(distinct_models) > 1:
+                        res["model_check"] = "conflict"
+                        problems.append(f"同 message.id 片段的 model 彼此矛盾：{distinct_models}")
+                        if end_missing:
+                            problems.append("end_turn 訊息缺少 model")
+                    elif end_missing:
+                        res["model_check"] = "missing"
+                        problems.append("end_turn 訊息缺少 model")
+                    elif end_model != expected_model or any(m != expected_model for m in part_models):
+                        res["model_check"] = "mismatch"
+                        problems.append(f"model 不符：預期 {expected_model}，實際 {end_model}")
+                    else:
+                        res["model_check"] = "ok"
                 reply = "".join(message_text(o["message"]) for _, o in parts)
                 res["record_reply"] = reply
                 if not reply.strip():
