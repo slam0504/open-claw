@@ -1,7 +1,7 @@
 #!/bin/zsh
 # run_all_offline.sh — B2 一鍵離線全回歸腳本（M6）
 #
-# 依序執行全部 14 項離線語法／單元／整合／端到端測試，記錄每項名稱、指令、退出碼與耗時，
+# 依序執行全部 17 項離線語法／單元／整合／端到端測試，記錄每項名稱、指令、退出碼與耗時，
 # 輸出結構化摘要 JSON（含 suite_results 供連續兩次執行比對）。
 # 任一步驟非 0 時仍完成彙總並於最後以非 0（exit 1）結束；絕不被 tee 或管線吞掉退出碼。
 #
@@ -118,7 +118,7 @@ PYCODE
   exit $?
 fi
 
-# ---------- 建置或載入步驟清單（14 項內建步驟或自訂 JSON） ----------
+# ---------- 建置或載入步驟清單（17 項內建步驟或自訂 JSON） ----------
 typeset -g OUT_DIR="${OUT_JSON:A:h}"
 typeset -g RUN_TMP_DIR="$OUT_DIR/run-meta"
 typeset -g LOG_DIR="$OUT_DIR/logs"
@@ -217,6 +217,9 @@ else:
         {"name": "ui_driver_tests", "cmd": f"{q(py_bin)} -I -B {p('ui-driver/run_driver_tests.py')}"},
         {"name": "b2_offline_tests", "cmd": f"{q(py_bin)} -I -B {p('b2離線測試/run_offline_tests.py')}"},
         {"name": "e2e_offline_tests", "cmd": f"{q(py_bin)} -I -B {p('端到端離線測試/run_e2e_tests.py')}"},
+        {"name": "check_r_run_tests", "cmd": f"{q(py_bin)} -I -B -m unittest discover -s {p('驗收/tests')} -p 'test_check_r_run.py' -v"},
+        {"name": "check_f_run_tests", "cmd": f"{q(py_bin)} -I -B -m unittest discover -s {p('驗收/tests')} -p 'test_check_f_run.py' -v"},
+        {"name": "check_all_ac_tests", "cmd": f"{q(py_bin)} -I -B -m unittest discover -s {p('驗收/tests')} -p 'test_check_all_ac.py' -v"},
     ]
 
 out_path.write_text(json.dumps({"steps": steps}, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

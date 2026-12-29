@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for 2026-12-04_B2計畫/驗收/run_all_offline.sh (BDD -> TDD).
 
-Tests syntax, built-in 14-step manifest completeness, custom step pass/fail/pipeline
+Tests syntax, built-in 17-step manifest completeness, custom step pass/fail/pipeline
 exit-code propagation, and two-run consistency comparison without triggering recursive
 full-suite execution.
 
@@ -38,6 +38,9 @@ EXPECTED_STEP_NAMES = [
     "ui_driver_tests",
     "b2_offline_tests",
     "e2e_offline_tests",
+    "check_r_run_tests",
+    "check_f_run_tests",
+    "check_all_ac_tests",
 ]
 
 EXPECTED_SYNTAX_FILES = [
@@ -90,7 +93,7 @@ class TestRunAllOffline(unittest.TestCase):
         proc = subprocess.run(["/bin/zsh", "-n", str(SCRIPT_PATH)], capture_output=True, text=True, timeout=15)
         self.assertEqual(proc.returncode, 0, f"zsh -n 失敗：{proc.stderr}")
 
-    def test_builtin_manifest_contains_all_14_steps_and_syntax_targets(self):
+    def test_builtin_manifest_contains_all_17_steps_and_syntax_targets(self):
         with tempfile.TemporaryDirectory() as td:
             manifest_path = pathlib.Path(td) / "manifest.json"
             proc = run_script(env_extra={"B2_OFFLINE_DRY_MANIFEST": str(manifest_path)})
@@ -100,6 +103,7 @@ class TestRunAllOffline(unittest.TestCase):
             data = json.loads(manifest_path.read_text(encoding="utf-8"))
             steps = data.get("steps")
             self.assertIsInstance(steps, list)
+            self.assertEqual(len(steps), 17)
             names = [s["name"] for s in steps]
             self.assertEqual(names, EXPECTED_STEP_NAMES)
 
@@ -126,6 +130,25 @@ class TestRunAllOffline(unittest.TestCase):
             self.assertIn("ui-driver/run_driver_tests.py", by_name["ui_driver_tests"])
             self.assertIn("b2離線測試/run_offline_tests.py", by_name["b2_offline_tests"])
             self.assertIn("端到端離線測試/run_e2e_tests.py", by_name["e2e_offline_tests"])
+            self.assertIn("test_check_r_run.py", by_name["check_r_run_tests"])
+            self.assertIn("test_check_f_run.py", by_name["check_f_run_tests"])
+            self.assertIn("test_check_all_ac.py", by_name["check_all_ac_tests"])
+
+    # @bdd-scenario: UC-4
+    def test_builtin_manifest_includes_three_new_acceptance_suites_in_fixed_order(self):
+        with tempfile.TemporaryDirectory() as td:
+            manifest_path = pathlib.Path(td) / "manifest.json"
+            proc = run_script(env_extra={"B2_OFFLINE_DRY_MANIFEST": str(manifest_path)})
+            self.assertEqual(proc.returncode, 0, f"dry manifest 失敗：{proc.stderr}")
+            steps = json.loads(manifest_path.read_text(encoding="utf-8"))["steps"]
+            names = [s["name"] for s in steps]
+            expected_tail = ["check_r_run_tests", "check_f_run_tests", "check_all_ac_tests"]
+            self.assertEqual(len(steps), 17)
+            self.assertEqual(names[-3:], expected_tail)
+            by_name = {s["name"]: s["cmd"] for s in steps}
+            self.assertIn("test_check_r_run.py", by_name["check_r_run_tests"])
+            self.assertIn("test_check_f_run.py", by_name["check_f_run_tests"])
+            self.assertIn("test_check_all_ac.py", by_name["check_all_ac_tests"])
 
     def test_custom_steps_all_pass_returns_0_and_writes_summary(self):
         with tempfile.TemporaryDirectory() as td:
