@@ -1256,6 +1256,16 @@ class TestCheckFRun(unittest.TestCase):
             self.assertFalse(data["ok"])
             self.assertFalse(data["checks"]["run_and_summary"])
 
+        with self.subTest(case="v4_missing_auth_json_fails"):
+            sub = self.tmp / "uc41-v4-missing-auth"
+            run_dir, batch_dir = create_valid_fixture(sub, q4_version="v4")
+            (run_dir / "auth.json").unlink()
+            rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+            self.assertEqual(rc, 1)
+            self.assertFalse(data["ok"])
+            self.assertFalse(data["checks"]["run_and_summary"])
+            self.assertTrue(any("缺少 auth.json" in p for p in data["problems"]))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

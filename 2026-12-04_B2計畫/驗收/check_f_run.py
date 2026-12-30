@@ -349,6 +349,8 @@ def validate_run_and_summary(run_dir: pathlib.Path, problems: list[str], q4_vers
                     problems.append(
                         f"auth.json files 必須符合 {q4_version} 8 檔清單（缺少={missing_af}、多出={extra_af}）"
                     )
+    elif q4_version == "v4":
+        problems.append("v4 執行缺少 auth.json，無法驗證 q4_version 與授權檔案清單")
 
     task_meta_path = run_dir / "evidence" / "F2-task-meta.json"
     if task_meta_path.is_file():
