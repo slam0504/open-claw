@@ -513,18 +513,21 @@ def sc_tools():
     m_entry = re.search(r"--entrypoint /bin/sh \$IMAGE -c\s*\n\s*'([^']+)'", b2_text)
     pid1_no_claude = bool(m_entry) and ("claude" not in m_entry.group(1).lower())
     m_exec = re.search(r"exec \$CID /bin/sh -c \\\s*\n\s*'([^']+)'", b2_text)
-    has_mkdir_work_claude = bool(m_exec) and ("mkdir -p /tmp/lab/work/.claude" in m_exec.group(1))
-    m_settings = re.search(r'printf %s "((?:\\.|[^"\\])+)" > /tmp/lab/work/\.claude/settings\.json', m_exec.group(1)) if m_exec else None
+    uc42_root = work / "uc42_lab"
     parsed_settings = None
-    if m_settings:
-        p_sh = subprocess.run(["/bin/sh", "-c", f'printf %s "{m_settings.group(1)}"'], capture_output=True, text=True)
-        if p_sh.returncode == 0:
+    exec_rc = None
+    if m_exec:
+        cmd_full = m_exec.group(1).replace("/tmp/lab", str(uc42_root))
+        p_sh = subprocess.run(["/bin/sh", "-c", cmd_full], capture_output=True, text=True)
+        exec_rc = p_sh.returncode
+        sf = uc42_root / "work" / ".claude" / "settings.json"
+        if exec_rc == 0 and sf.is_file():
             try:
-                parsed_settings = json.loads(p_sh.stdout)
+                parsed_settings = json.loads(sf.read_text(encoding="utf-8"))
             except ValueError:
                 parsed_settings = None
-    checks.append(("b2.sh PID 1 指令不含 claude，且透過 docker exec 建立 /tmp/lab/work/.claude 並寫入合法 settings.json（deny=*）",
-                   pid1_no_claude and has_mkdir_work_claude and parsed_settings == {"permissions": {"deny": ["*"]}}))
+    checks.append(("b2.sh PID 1 指令不含 claude，且完整執行 docker exec 指令可在乾淨目錄建立 work/.claude/settings.json（deny=*）",
+                   pid1_no_claude and exec_rc == 0 and parsed_settings == {"permissions": {"deny": ["*"]}}))
     return [(dict(name="tools_check_doctor", rc=None), checks)]
 
 
