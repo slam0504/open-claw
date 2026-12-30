@@ -353,7 +353,7 @@ b2sh_r2() {
     -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e CLAUDE_CODE_AUTO_CONNECT_IDE=false
     -e CLAUDE_AGENT_ACP_PROTOCOL=v1
     --entrypoint /bin/sh $IMAGE -c
-    'mkdir -p /tmp/lab/home/.config /tmp/lab/home/.claude /tmp/lab/tmp /tmp/lab/cache /tmp/lab/state/xdg /tmp/lab/work /tmp/lab/agent /tmp/lab/acpx-state && printf %s "{\"permissions\":{\"deny\":[\"*\"]}}" > /tmp/lab/home/.claude/settings.json && printf %s "$LAB_CFG_B64" | base64 -d > /tmp/lab/config.json && unset LAB_CFG_B64 && exec node /app/dist/index.js gateway run --port '$GW_PORT' --bind lan --auth token'
+    'mkdir -p /tmp/lab/home/.config /tmp/lab/tmp /tmp/lab/cache /tmp/lab/state/xdg /tmp/lab/work /tmp/lab/agent /tmp/lab/acpx-state && printf %s "$LAB_CFG_B64" | base64 -d > /tmp/lab/config.json && unset LAB_CFG_B64 && exec node /app/dist/index.js gateway run --port '$GW_PORT' --bind lan --auth token'
   )
   if ! b2_run /usr/bin/timeout 60 $D $create_args > $WORK/cid 2> $WORK/create.err; then b2_fail 串接 $step_name "docker create 失敗：$(<$WORK/create.err)"; fi
   CID=$(<$WORK/cid)
@@ -369,6 +369,14 @@ b2sh_r2() {
     sleep 1
   done
   if (( ! up )); then b2_fail 串接 $step_name "Control UI ${GW_WAIT} 秒內沒有回 200"; fi
+
+  # 精簡 Claude Code 工具定義（ACPX 以 --setting-sources=project,local 啟動，須寫入 /tmp/lab/work/.claude/settings.json，
+  # 且透過 docker exec 寫入以避免 PID 1 指令列含 claude 字串干擾 F4 殘留程序檢查）
+  if ! b2_run /usr/bin/timeout 30 $D exec $CID /bin/sh -c \
+       'mkdir -p /tmp/lab/work/.claude && printf %s "{\"permissions\":{\"deny\":[\"*\"]}}" > /tmp/lab/work/.claude/settings.json' \
+       > $T_OUT 2> $T_ERR; then
+    b2_fail 串接 $step_name "寫入容器內 project settings.json 失敗：$(<$T_ERR)"
+  fi
 
   # 容器要能連到 Mac 上的 Ollama。失敗時不把 Ollama 改綁 0.0.0.0（ACPX 實驗計畫的限制）
   if ! b2_run /usr/bin/timeout 30 $D exec $CID node -e \

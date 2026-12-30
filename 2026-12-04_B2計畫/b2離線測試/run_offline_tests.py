@@ -510,9 +510,11 @@ def sc_tools():
     checks.append(("不是 JSON → 結束碼 1", got == 1))
     # @bdd-scenario: UC-42
     b2_text = (TOOLS.parent / "b2.sh").read_text(encoding="utf-8")
-    has_claude_dir = "/tmp/lab/home/.claude" in b2_text
-    has_settings_target = "> /tmp/lab/home/.claude/settings.json" in b2_text
-    m_settings = re.search(r'printf %s "((?:\\.|[^"\\])+)" > /tmp/lab/home/\.claude/settings\.json', b2_text)
+    m_entry = re.search(r"--entrypoint /bin/sh \$IMAGE -c\s*\n\s*'([^']+)'", b2_text)
+    pid1_no_claude = bool(m_entry) and ("claude" not in m_entry.group(1).lower())
+    m_exec = re.search(r"exec \$CID /bin/sh -c \\\s*\n\s*'([^']+)'", b2_text)
+    has_mkdir_work_claude = bool(m_exec) and ("mkdir -p /tmp/lab/work/.claude" in m_exec.group(1))
+    m_settings = re.search(r'printf %s "((?:\\.|[^"\\])+)" > /tmp/lab/work/\.claude/settings\.json', m_exec.group(1)) if m_exec else None
     parsed_settings = None
     if m_settings:
         p_sh = subprocess.run(["/bin/sh", "-c", f'printf %s "{m_settings.group(1)}"'], capture_output=True, text=True)
@@ -521,8 +523,8 @@ def sc_tools():
                 parsed_settings = json.loads(p_sh.stdout)
             except ValueError:
                 parsed_settings = None
-    checks.append(("b2.sh 容器啟動指令建立 /tmp/lab/home/.claude 並寫入合法 settings.json（deny=*）",
-                   has_claude_dir and has_settings_target and parsed_settings == {"permissions": {"deny": ["*"]}}))
+    checks.append(("b2.sh PID 1 指令不含 claude，且透過 docker exec 建立 /tmp/lab/work/.claude 並寫入合法 settings.json（deny=*）",
+                   pid1_no_claude and has_mkdir_work_claude and parsed_settings == {"permissions": {"deny": ["*"]}}))
     return [(dict(name="tools_check_doctor", rc=None), checks)]
 
 

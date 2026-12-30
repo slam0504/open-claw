@@ -263,6 +263,9 @@ case $cmd in
     elif [[ "$*" == *"sessions export-trajectory"* ]]; then
       if [[ ! -e $S/export.json ]]; then print -u2 "simulated export failure"; exit 1; fi
       cat $S/export.json
+    elif [[ $1 == /bin/sh && $2 == -c && $3 == *"/tmp/lab/work/.claude/settings.json"* ]]; then
+      mkdir -p $R/tmp/lab/work/.claude
+      print -rn -- '{"permissions":{"deny":["*"]}}' > $R/tmp/lab/work/.claude/settings.json
     elif [[ $1 == sh ]]; then    # sh -c 指令 sh 基底目錄 子路徑
       sh -c "$3" sh $R$5 $6
     elif [[ $1 == tar ]]; then   # tar -C 基底目錄 -cf - 子路徑...
