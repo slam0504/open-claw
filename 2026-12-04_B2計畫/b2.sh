@@ -353,7 +353,7 @@ b2sh_r2() {
     -e CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1 -e CLAUDE_CODE_AUTO_CONNECT_IDE=false
     -e CLAUDE_AGENT_ACP_PROTOCOL=v1
     --entrypoint /bin/sh $IMAGE -c
-    'mkdir -p /tmp/lab/home/.config /tmp/lab/tmp /tmp/lab/cache /tmp/lab/state/xdg /tmp/lab/work /tmp/lab/agent /tmp/lab/acpx-state && printf %s "$LAB_CFG_B64" | base64 -d > /tmp/lab/config.json && unset LAB_CFG_B64 && exec node /app/dist/index.js gateway run --port '$GW_PORT' --bind lan --auth token'
+    'mkdir -p /tmp/lab/home/.config /tmp/lab/home/.claude /tmp/lab/tmp /tmp/lab/cache /tmp/lab/state/xdg /tmp/lab/work /tmp/lab/agent /tmp/lab/acpx-state && printf %s "{\"permissions\":{\"deny\":[\"*\"]}}" > /tmp/lab/home/.claude/settings.json && printf %s "$LAB_CFG_B64" | base64 -d > /tmp/lab/config.json && unset LAB_CFG_B64 && exec node /app/dist/index.js gateway run --port '$GW_PORT' --bind lan --auth token'
   )
   if ! b2_run /usr/bin/timeout 60 $D $create_args > $WORK/cid 2> $WORK/create.err; then b2_fail 串接 $step_name "docker create 失敗：$(<$WORK/create.err)"; fi
   CID=$(<$WORK/cid)

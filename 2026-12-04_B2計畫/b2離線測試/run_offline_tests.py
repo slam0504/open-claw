@@ -508,6 +508,21 @@ def sc_tools():
     f.write_text("not json")
     got = subprocess.run([sys.executable, str(TOOLS), "check-doctor", str(f), str(BASELINE)], env=ENV, capture_output=True, text=True).returncode
     checks.append(("不是 JSON → 結束碼 1", got == 1))
+    # @bdd-scenario: UC-42
+    b2_text = (TOOLS.parent / "b2.sh").read_text(encoding="utf-8")
+    has_claude_dir = "/tmp/lab/home/.claude" in b2_text
+    has_settings_target = "> /tmp/lab/home/.claude/settings.json" in b2_text
+    m_settings = re.search(r'printf %s "((?:\\.|[^"\\])+)" > /tmp/lab/home/\.claude/settings\.json', b2_text)
+    parsed_settings = None
+    if m_settings:
+        p_sh = subprocess.run(["/bin/sh", "-c", f'printf %s "{m_settings.group(1)}"'], capture_output=True, text=True)
+        if p_sh.returncode == 0:
+            try:
+                parsed_settings = json.loads(p_sh.stdout)
+            except ValueError:
+                parsed_settings = None
+    checks.append(("b2.sh 容器啟動指令建立 /tmp/lab/home/.claude 並寫入合法 settings.json（deny=*）",
+                   has_claude_dir and has_settings_target and parsed_settings == {"permissions": {"deny": ["*"]}}))
     return [(dict(name="tools_check_doctor", rc=None), checks)]
 
 
