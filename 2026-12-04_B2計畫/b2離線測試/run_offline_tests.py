@@ -2932,7 +2932,10 @@ def run_mutation_check_m5():
 # ---------- M5：F 階段（Q4 正式任務）單元與完整入口離線測試 ----------
 Q4_DOC_PATH = PLAN / "Q4_第一筆任務草稿.md"
 Q4_SHA256 = "f70772c2598851567b73251c92db56ad567870c76363bf5dee98e3c6741eb9b5"
+Q4_V4_DOC_PATH = PLAN / "Q4_第一筆任務草稿_v4.md"
+Q4_V4_SHA256 = "c09bb2cd8f555dd8bf3d6579d1dd785f5c8211badc6f2b45329a9cb7aa0e0aac"
 FILES8 = FILES5 + ["F階段/b2_fcheck.py", "F階段/b2_f4_close.mjs", "Q4_第一筆任務草稿.md"]
+FILES8_V4 = FILES5 + ["F階段/b2_fcheck.py", "F階段/b2_f4_close.mjs", "Q4_第一筆任務草稿_v4.md"]
 FCHECK = PLAN / "F階段" / "b2_fcheck.py"
 VALID_Q4_FIXTURE = PLAN / "F階段" / "tests" / "fixtures" / "valid_reply.txt"
 
@@ -2957,6 +2960,36 @@ def sc_f_tools():
     bad_out = work / "bad_task.txt"
     rc, j, _, _ = tool("extract-q4-task", tampered_doc, bad_out)
     c("extract-q4-task：內容竄改回傳 1 且不寫出檔案", rc == 1 and j is not None and j.get("ok") is False and not bad_out.exists())
+
+    # @bdd-scenario: UC-41 (Q4 v4 extract-q4-task)
+    q4_v4_out = work / "F2_v4.task.txt"
+    rc, j, _, _ = tool("extract-q4-task", Q4_V4_DOC_PATH, q4_v4_out, "--q4-version", "v4")
+    q4_v4_text = q4_v4_out.read_text(encoding="utf-8") if q4_v4_out.exists() else ""
+    c("UC-41 extract-q4-task --q4-version v4：合法 v4 文件回傳 0、q4_version=v4、char_len=718、sha256 正確且寫出 718 字元",
+      rc == 0 and j is not None and j.get("ok") is True and j.get("q4_version") == "v4"
+      and j.get("char_len") == 718 and j.get("sha256") == Q4_V4_SHA256
+      and len(q4_v4_text) == 718 and hashlib.sha256(q4_v4_text.encode("utf-8")).hexdigest() == Q4_V4_SHA256)
+
+    tampered_v4 = put(work / "bad_q4_v4.md", Q4_V4_DOC_PATH.read_text(encoding="utf-8").replace("我們是青禾設計的行政組", "我們是紅禾設計的行政組", 1))
+    bad_v4_out = work / "bad_v4_task.txt"
+    rc, j, _, _ = tool("extract-q4-task", tampered_v4, bad_v4_out, "--q4-version", "v4")
+    c("UC-41 extract-q4-task --q4-version v4：內容竄改回傳 1 且不寫出檔案",
+      rc == 1 and j is not None and j.get("ok") is False and not bad_v4_out.exists())
+
+    v3_as_v4_out = work / "v3_as_v4.txt"
+    rc, j, _, _ = tool("extract-q4-task", Q4_DOC_PATH, v3_as_v4_out, "--q4-version", "v4")
+    c("UC-41 extract-q4-task --q4-version v4：拒收 v3 文件（exit 1 且不寫出檔案）",
+      rc == 1 and j is not None and j.get("ok") is False and not v3_as_v4_out.exists())
+
+    v4_as_v3_out = work / "v4_as_v3.txt"
+    rc, j, _, _ = tool("extract-q4-task", Q4_V4_DOC_PATH, v4_as_v3_out)
+    c("UC-41 extract-q4-task（預設 v3）：拒收 v4 文件（exit 1 且不寫出檔案）",
+      rc == 1 and j is not None and j.get("ok") is False and not v4_as_v3_out.exists())
+
+    bad_ver_out = work / "bad_ver.txt"
+    rc, _, _, _ = tool("extract-q4-task", Q4_V4_DOC_PATH, bad_ver_out, "--q4-version", "v9")
+    c("UC-41 extract-q4-task --q4-version v9：無效版本回傳 exit 2 且不寫出檔案",
+      rc == 2 and not bad_ver_out.exists())
 
     # 2. --stage F env-fingerprint / auth-draft / auth-stage / auth-check / auth-close
     plan_f = mk_plan(work)
@@ -2999,6 +3032,62 @@ def sc_f_tools():
     f_sum_pass = put(work / "f_sum_pass.json", json.dumps({"F 整體": "通過"}, ensure_ascii=False))
     rc, rec, _, _ = tool("auth-close", batches_f, "f-tools-batch", "F-run-1", 0, 0, 0, 0, f_sum_pass, "--stage", "F")
     c("auth-close --stage F：讀取 F 整體為「通過」且 stop_batch=null", rc == 0 and rec is not None and rec.get("verdict") == "通過" and rec.get("stop_batch") is None)
+
+    # @bdd-scenario: UC-41 (Q4 v4 env-fingerprint / auth-draft / auth-check 跨版本拒絕)
+    plan_f_v4 = mk_plan(work / "v4_plan_root")
+    for rel in ("F階段/b2_fcheck.py", "F階段/b2_f4_close.mjs", "Q4_第一筆任務草稿_v4.md"):
+        put(plan_f_v4 / rel, f"synthetic v4 content of {rel}\n")
+    rc, env_v4_j, env_v4_raw, _ = tool("env-fingerprint", *fp_args(work, plan_f_v4), "--stage", "F", "--q4-version", "v4")
+    env_v4_file = put(work / "env_f_v4.json", env_v4_raw)
+    c("UC-41 env-fingerprint --stage F --q4-version v4：含 8 檔且 stage=F、q4_version=v4",
+      rc == 0 and env_v4_j is not None and env_v4_j.get("stage") == "F"
+      and env_v4_j.get("q4_version") == "v4" and set(env_v4_j.get("files", {})) == set(FILES8_V4))
+
+    rc, draft_v4, _, _ = tool("auth-draft", env_v4_file, "--stage", "F", "--q4-version", "v4")
+    c("UC-41 auth-draft --stage F --q4-version v4：含 stage=F、q4_version=v4 與 8 檔",
+      rc == 0 and draft_v4 is not None and draft_v4.get("stage") == "F"
+      and draft_v4.get("q4_version") == "v4" and set(draft_v4.get("files", {})) == set(FILES8_V4))
+
+    rc_d34, _, _, _ = tool("auth-draft", env_v4_file, "--stage", "F")
+    rc_d43, _, _, _ = tool("auth-draft", env_f_file, "--stage", "F", "--q4-version", "v4")
+    c("UC-41 auth-draft 跨版本 env.json（v4 配預設 v3 / v3 配 v4）：皆拒絕（exit 1）", rc_d34 == 1 and rc_d43 == 1)
+
+    rc_bv1, _, _, _ = tool("env-fingerprint", *fp_args(work, plan_f_v4), "--stage", "F", "--q4-version", "v9")
+    rc_bv2, _, _, _ = tool("auth-draft", env_v4_file, "--stage", "F", "--q4-version", "v9")
+    c("UC-41 env-fingerprint / auth-draft 無效 --q4-version v9：皆 exit 2", rc_bv1 == 2 and rc_bv2 == 2)
+
+    draft_v4.update(batch_id="f-v4-batch", approval_text="v4 核准測試", approved_by="tester", approved_at=NOW_FN(-120),
+                    valid_from=NOW_FN(-60), valid_until=NOW_FN(60), max_runs=3, executor="agent", stop_conditions=["清理失敗"])
+    auth_f_v4 = put(work / "auth_f_v4.json", json.dumps(draft_v4, ensure_ascii=False))
+
+    batches_v4 = work / "batches_f_v4"
+    rc, j, _, _ = tool("auth-check", auth_f_v4, env_v4_file, batches_v4, "F-v4-run-1", "agent", "--expected-stage", "F", "--q4-version", "v4")
+    c("UC-41 auth-check --expected-stage F --q4-version v4：合法 v4 授權通過（seq=1）",
+      rc == 0 and j is not None and j.get("ok") is True and j.get("seq") == 1)
+
+    b_mix34 = work / "batches_mix_v3_as_v4"
+    rc, j, _, _ = tool("auth-check", auth_f, env_v4_file, b_mix34, "F-mix-34", "agent", "--expected-stage", "F", "--q4-version", "v4")
+    c("UC-41 auth-check --q4-version v4 混用 v3 授權：拒絕且不建立帳冊",
+      rc != 0 and j is not None and j.get("ok") is False and not b_mix34.exists())
+
+    b_mix43 = work / "batches_mix_v4_as_v3"
+    rc1, j1, _, _ = tool("auth-check", auth_f_v4, env_f_file, b_mix43, "F-mix-43a", "agent", "--expected-stage", "F", "--q4-version", "v3")
+    rc2, j2, _, _ = tool("auth-check", auth_f_v4, env_f_file, b_mix43, "F-mix-43b", "agent", "--expected-stage", "F")
+    c("UC-41 auth-check --q4-version v3（含省略預設）混用 v4 授權：拒絕且不建立帳冊",
+      rc1 != 0 and j1 is not None and j1.get("ok") is False
+      and rc2 != 0 and j2 is not None and j2.get("ok") is False and not b_mix43.exists())
+
+    draft_v4_no_ver = dict(draft_v4)
+    draft_v4_no_ver.pop("q4_version", None)
+    auth_v4_missing_ver = put(work / "auth_f_v4_no_ver.json", json.dumps(draft_v4_no_ver, ensure_ascii=False))
+    b_mix_nv = work / "batches_mix_v4_nover"
+    rc, j, _, _ = tool("auth-check", auth_v4_missing_ver, env_v4_file, b_mix_nv, "F-mix-nv", "agent", "--expected-stage", "F", "--q4-version", "v4")
+    c("UC-41 auth-check --q4-version v4 缺 q4_version 欄位：拒絕且不建立帳冊",
+      rc != 0 and j is not None and j.get("ok") is False and not b_mix_nv.exists())
+
+    b_bv3 = work / "batches_bad_q4ver"
+    rc, _, _, _ = tool("auth-check", auth_f_v4, env_v4_file, b_bv3, "F-bv", "agent", "--expected-stage", "F", "--q4-version", "v9")
+    c("UC-41 auth-check --q4-version v9：回 exit 2 且不建立帳冊", rc == 2 and not b_bv3.exists())
 
     # 3. --match-task-file for check-turn / check-gateway-reply / check-evidence
     valid_reply = VALID_Q4_FIXTURE.read_text(encoding="utf-8")
@@ -3335,6 +3424,7 @@ def sc_f_entry_suite():
             ("B2_F_AUTH 不存在", dict(args=("F",), auth=ctx["dir"] / "missing-f-auth.json")),
             ("F 執行混用 R 授權", dict(args=("F",), auth=auth_r)),
             ("R 執行混用 F 授權", dict(args=("R",), auth=auth_f)),
+            ("UC-41 無效 B2_Q4_VERSION=v9", dict(args=("F",), auth=auth_f, extra_env={"B2_Q4_VERSION": "v9"})),
         ):
             before_calls = len(read(ctx["docker"] / "calls.log").splitlines())
             r = e_run(ctx, f"gate_{len(checks)}", **kw)
@@ -3345,9 +3435,13 @@ def sc_f_entry_suite():
                            and _snap_clean(r["pre_cleanup"]) and _snap_clean(r["post_cleanup"]) and not left and not ports))
 
         # auth-check --expected-stage F gates (exit 64, F-auth false, no Ollama/Docker/Chrome)
-        for label, a_path in (("F 授權過期", auth_f_exp), ("F 授權檔案雜湊不符", auth_f_badhash)):
+        for label, a_path, ex_env in (
+            ("F 授權過期", auth_f_exp, None),
+            ("F 授權檔案雜湊不符", auth_f_badhash, None),
+            ("UC-41 B2_Q4_VERSION=v4 混用 v3 F 授權", auth_f, {"B2_Q4_VERSION": "v4"}),
+        ):
             before_calls = len(read(ctx["docker"] / "calls.log").splitlines())
-            r = e_run(ctx, f"gate_{len(checks)}", args=("F",), auth=a_path)
+            r = e_run(ctx, f"gate_{len(checks)}", args=("F",), auth=a_path, extra_env=ex_env)
             left, ports = e_hygiene(ctx, r)
             after_calls = len(read(ctx["docker"] / "calls.log").splitlines())
             checks.append((f"{label}：exit 64、F-auth=false、無任何 Ollama／Docker／Chrome 資源、killpg 前後無殘留",

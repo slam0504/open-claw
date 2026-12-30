@@ -49,6 +49,24 @@ C1_C7_KEYS = ("C1", "C2", "C3", "C4", "C5", "C6", "C7")
 EXPECTED_CHARSET_LEN = 440
 EXPECTED_CHARSET_SHA256 = "4f45712360bade79cd35bd32e3660b7577e3e18e20429a450e012cbfb9bb6180"
 Q4_TASK_SHA256 = "f70772c2598851567b73251c92db56ad567870c76363bf5dee98e3c6741eb9b5"
+Q4_V3_TASK_LEN = 611
+Q4_V4_DOC = PLAN_DIR / "Q4_第一筆任務草稿_v4.md"
+Q4_V4_TASK_LEN = 718
+Q4_V4_TASK_SHA256 = "c09bb2cd8f555dd8bf3d6579d1dd785f5c8211badc6f2b45329a9cb7aa0e0aac"
+Q4_VERSION_SPECS = {
+    "v3": {
+        "doc": DEFAULT_Q4_DOC,
+        "doc_rel": "Q4_第一筆任務草稿.md",
+        "task_len": Q4_V3_TASK_LEN,
+        "task_sha256": Q4_TASK_SHA256,
+    },
+    "v4": {
+        "doc": Q4_V4_DOC,
+        "doc_rel": "Q4_第一筆任務草稿_v4.md",
+        "task_len": Q4_V4_TASK_LEN,
+        "task_sha256": Q4_V4_TASK_SHA256,
+    },
+}
 EXPECTED_MODEL = "qwen3.6:35b-mlx"
 OLLAMA_MESSAGES_200_RE = re.compile(r"\|\s*200\s*\|.*POST\s+\"/v1/messages(?:\?[^\"]*)?\"")
 ATTEMPT_DIR_RE = re.compile(r"^attempt-(\d+)$")
@@ -73,6 +91,48 @@ EXPECTED_AUTH_FILES_F = (
     "F階段/b2_f4_close.mjs",
     "Q4_第一筆任務草稿.md",
 )
+EXPECTED_AUTH_FILES_F_V4 = (
+    "b2.sh",
+    "b2_tools.py",
+    "清理保護最小測試/b2_cleanup_lib.zsh",
+    "ui-driver/b2_ui_driver.mjs",
+    "ui-driver/package-lock.json",
+    "F階段/b2_fcheck.py",
+    "F階段/b2_f4_close.mjs",
+    "Q4_第一筆任務草稿_v4.md",
+)
+
+
+def expected_auth_files_for(q4_version: str) -> tuple[str, ...]:
+    """依 Q4 版本回傳 F 階段應鎖定的授權檔案清單。"""
+    return EXPECTED_AUTH_FILES_F_V4 if q4_version == "v4" else EXPECTED_AUTH_FILES_F
+
+
+def _try_load_json_dict(path: pathlib.Path) -> dict | None:
+    if not path.is_file():
+        return None
+    try:
+        obj = json.loads(path.read_text(encoding="utf-8"))
+        return obj if isinstance(obj, dict) else None
+    except (OSError, ValueError):
+        return None
+
+
+def detect_q4_version(run_dir: pathlib.Path) -> str:
+    """自動偵測受檢 F run 的 Q4 版本（v4 或 v3）。"""
+    task_meta = _try_load_json_dict(run_dir / "evidence" / "F2-task-meta.json")
+    if task_meta is not None and task_meta.get("q4_version") == "v4":
+        return "v4"
+    for p in (run_dir / "auth.json", run_dir / "env.json"):
+        obj = _try_load_json_dict(p)
+        if obj is None:
+            continue
+        if obj.get("q4_version") == "v4":
+            return "v4"
+        files_map = obj.get("files")
+        if isinstance(files_map, dict) and "Q4_第一筆任務草稿_v4.md" in files_map:
+            return "v4"
+    return "v3"
 F_CLOSE_REPLY_RE = re.compile(r"\bClosed ACP session\b")
 HEX64_LOWER_RE = re.compile(r"^[0-9a-f]{64}$")
 PROTECTED_R_BATCH_IDS = frozenset({
@@ -183,7 +243,7 @@ def _check_empty_list_field(grp: dict, group_name: str, field: str, problems: li
         problems.append(f"summary.json 的「{group_name}」{field}必須為空陣列，實際為 {val!r}")
 
 
-def validate_run_and_summary(run_dir: pathlib.Path, problems: list[str]) -> tuple[bool, dict | None]:
+def validate_run_and_summary(run_dir: pathlib.Path, problems: list[str], q4_version: str = "v3") -> tuple[bool, dict | None]:
     """核對 F run 目錄與 summary.json，並回傳 (是否通過, summary 物件)。"""
     before = len(problems)
     if not run_dir.is_dir():
@@ -244,23 +304,68 @@ def validate_run_and_summary(run_dir: pathlib.Path, problems: list[str]) -> tupl
             _check_empty_list_field(grp, group_name, "失敗步驟", problems)
             _check_empty_list_field(grp, group_name, "未執行步驟", problems)
 
+    expected_files_f = expected_auth_files_for(q4_version)
+    spec = Q4_VERSION_SPECS[q4_version]
+
     env_obj = load_json_dict(run_dir / "env.json", "env.json", problems)
     if env_obj is not None:
         if env_obj.get("stage") != "F":
             problems.append(f"env.json 的 stage 必須為 'F'，實際為 {env_obj.get('stage')!r}")
+        if q4_version == "v4" and env_obj.get("q4_version") not in (None, "v4"):
+            problems.append(f"env.json 的 q4_version 與 v4 不符：{env_obj.get('q4_version')!r}")
+        elif q4_version == "v3" and env_obj.get("q4_version") not in (None, "v3"):
+            problems.append(f"env.json 的 q4_version 與 v3 不符：{env_obj.get('q4_version')!r}")
         files_map = env_obj.get("files")
         if not isinstance(files_map, dict):
             problems.append("env.json 缺少有效的 files 物件")
         else:
-            missing_f = sorted(set(EXPECTED_AUTH_FILES_F) - set(files_map))
-            extra_f = sorted(set(files_map) - set(EXPECTED_AUTH_FILES_F))
+            missing_f = sorted(set(expected_files_f) - set(files_map))
+            extra_f = sorted(set(files_map) - set(expected_files_f))
             if missing_f or extra_f:
                 problems.append(
-                    f"env.json files 必須剛好鎖定 8 檔（缺少={missing_f}、多出={extra_f}）"
+                    f"env.json files 必須剛好鎖定 8 檔（{q4_version}；缺少={missing_f}、多出={extra_f}）"
                 )
             for rel, digest in files_map.items():
                 if not isinstance(digest, str) or not HEX64_LOWER_RE.fullmatch(digest):
                     problems.append(f"env.json files[{rel!r}] 雜湊格式不合法：{digest!r}")
+
+    auth_path = run_dir / "auth.json"
+    if auth_path.is_file():
+        auth_obj = load_json_dict(auth_path, "auth.json", problems)
+        if auth_obj is not None:
+            if auth_obj.get("stage") != "F":
+                problems.append(f"auth.json 的 stage 必須為 'F'，實際為 {auth_obj.get('stage')!r}")
+            if q4_version == "v4" and auth_obj.get("q4_version") != "v4":
+                problems.append(f"auth.json（v4）缺少或錯誤的 q4_version：{auth_obj.get('q4_version')!r}")
+            elif q4_version == "v3" and auth_obj.get("q4_version") not in (None, "v3"):
+                problems.append(f"auth.json（v3）不接受 q4_version={auth_obj.get('q4_version')!r}")
+            auth_files = auth_obj.get("files")
+            if not isinstance(auth_files, dict):
+                problems.append("auth.json 缺少有效的 files 物件")
+            else:
+                missing_af = sorted(set(expected_files_f) - set(auth_files))
+                extra_af = sorted(set(auth_files) - set(expected_files_f))
+                if missing_af or extra_af:
+                    problems.append(
+                        f"auth.json files 必須符合 {q4_version} 8 檔清單（缺少={missing_af}、多出={extra_af}）"
+                    )
+
+    task_meta_path = run_dir / "evidence" / "F2-task-meta.json"
+    if task_meta_path.is_file():
+        meta_obj = load_json_dict(task_meta_path, "evidence/F2-task-meta.json", problems)
+        if meta_obj is not None:
+            if "q4_version" in meta_obj and meta_obj.get("q4_version") != q4_version:
+                problems.append(
+                    f"evidence/F2-task-meta.json 的 q4_version={meta_obj.get('q4_version')!r} 與偵測版本 {q4_version!r} 不符"
+                )
+            if "char_len" in meta_obj and meta_obj.get("char_len") != spec["task_len"]:
+                problems.append(
+                    f"evidence/F2-task-meta.json 的 char_len={meta_obj.get('char_len')!r} 應為 {spec['task_len']}"
+                )
+            if "sha256" in meta_obj and meta_obj.get("sha256") != spec["task_sha256"]:
+                problems.append(
+                    f"evidence/F2-task-meta.json 的 sha256={meta_obj.get('sha256')!r} 應為 {spec['task_sha256']}"
+                )
 
     return len(problems) == before, summary
 
@@ -550,6 +655,7 @@ def _run_check_turn(
     b2_tools,
     display_label: str,
     problems: list[str],
+    task_sha256: str = Q4_TASK_SHA256,
 ) -> None:
     """呼叫 b2_tools.check_turn（含 --expected-model 與 --task-sha256）重驗單一 JSONL 工作階段紀錄。"""
     buf = io.StringIO()
@@ -565,7 +671,7 @@ def _run_check_turn(
                 "--match-task-file",
                 str(task_txt),
                 "--task-sha256",
-                Q4_TASK_SHA256,
+                task_sha256,
                 "--expected-model",
                 EXPECTED_MODEL,
             )
@@ -605,6 +711,7 @@ def _validate_f2_session(
     reply_txt: pathlib.Path,
     b2_tools,
     problems: list[str],
+    task_sha256: str = Q4_TASK_SHA256,
 ) -> None:
     """使用 b2_tools.check_turn（含 --expected-model）重驗 F2-session 有效 attempt JSONL。"""
     f2_sess_dir = ev_dir / "F2-session"
@@ -653,12 +760,16 @@ def _validate_f2_session(
         b2_tools,
         f"evidence/F2-session/{active_attempt.name}/{session_jsonl.name}",
         problems,
+        task_sha256=task_sha256,
     )
 
 
-def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> tuple[bool, dict]:
+def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str], q4_version: str = "v3") -> tuple[bool, dict]:
     """核對 F2 任務／UI／session 結果、F3 必要證據與獨立重跑 check_gateway_reply。"""
     before = len(problems)
+    spec = Q4_VERSION_SPECS[q4_version]
+    expected_task_len = spec["task_len"]
+    expected_task_sha = spec["task_sha256"]
     ev_dir = run_dir / "evidence"
     details: dict = {}
 
@@ -686,9 +797,13 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> t
             raw_task = task_txt.read_text(encoding="utf-8")
             norm_task = raw_task.replace("\r\n", "\n").replace("\r", "\n").strip()
             task_sha = hashlib.sha256(norm_task.encode("utf-8")).hexdigest()
-            if task_sha != Q4_TASK_SHA256:
+            if len(norm_task) != expected_task_len:
                 problems.append(
-                    f"evidence/F2.task.txt UTF-8 SHA-256 應為 {Q4_TASK_SHA256}，實際為 {task_sha}"
+                    f"evidence/F2.task.txt ({q4_version}) 長度應為 {expected_task_len}，實際為 {len(norm_task)}"
+                )
+            elif task_sha != expected_task_sha:
+                problems.append(
+                    f"evidence/F2.task.txt ({q4_version}) UTF-8 SHA-256 應為 {expected_task_sha}，實際為 {task_sha}"
                 )
             else:
                 task_ready = True
@@ -705,9 +820,9 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> t
 
         task_obj = ui_res.get("task")
         got_task_sha = task_obj.get("task_sha256") if isinstance(task_obj, dict) else None
-        if got_task_sha != Q4_TASK_SHA256:
+        if got_task_sha != expected_task_sha:
             problems.append(
-                f"evidence/F2-ui/result.json task.task_sha256 必須為 {Q4_TASK_SHA256}，實際為 {got_task_sha!r}"
+                f"evidence/F2-ui/result.json task.task_sha256 ({q4_version}) 必須為 {expected_task_sha}，實際為 {got_task_sha!r}"
             )
         raw_sid = task_obj.get("acpx_session_id") if isinstance(task_obj, dict) else None
         if isinstance(raw_sid, str) and raw_sid.strip():
@@ -746,7 +861,7 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> t
         problems.append(f"無法載入 b2_tools：{exc}")
 
     if b2_tools is not None and task_ready and reply_ready:
-        _validate_f2_session(ev_dir, session_id, task_txt, reply_txt, b2_tools, problems)
+        _validate_f2_session(ev_dir, session_id, task_txt, reply_txt, b2_tools, problems, task_sha256=expected_task_sha)
     elif not (ev_dir / "F2-session").is_dir():
         problems.append("缺少目錄：evidence/F2-session/")
 
@@ -826,6 +941,7 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> t
                             b2_tools,
                             f"evidence/F3/m3-claude-jsonl/{rel_hit}",
                             problems,
+                            task_sha256=expected_task_sha,
                         )
 
     for fn in ("process-tree.txt", "gateway.log"):
@@ -869,7 +985,7 @@ def validate_evidence_and_reply(run_dir: pathlib.Path, problems: list[str]) -> t
                     "--match-task-file",
                     str(task_txt),
                     "--task-sha256",
-                    Q4_TASK_SHA256,
+                    expected_task_sha,
                 )
             recheck_out = buf.getvalue().strip()
             try:
@@ -1154,14 +1270,16 @@ def validate_cleanup_and_ledger(
 def check_f_run(
     run_dir: pathlib.Path,
     batch_dir: pathlib.Path | None = None,
-    q4_doc_path: pathlib.Path = DEFAULT_Q4_DOC,
+    q4_doc_path: pathlib.Path | None = None,
 ) -> dict:
     """執行全部 F 階段驗收項目並回傳結構化結果字典。"""
     problems: list[str] = []
-    run_ok, summary = validate_run_and_summary(run_dir, problems)
+    q4_version = detect_q4_version(run_dir)
+    resolved_q4_doc = q4_doc_path if q4_doc_path is not None else Q4_VERSION_SPECS[q4_version]["doc"]
+    run_ok, summary = validate_run_and_summary(run_dir, problems, q4_version=q4_version)
     steps_ok = validate_steps(run_dir, problems)
-    format_ok = validate_format_c1_c7(run_dir, q4_doc_path, problems)
-    evidence_ok, details = validate_evidence_and_reply(run_dir, problems)
+    format_ok = validate_format_c1_c7(run_dir, resolved_q4_doc, problems)
+    evidence_ok, details = validate_evidence_and_reply(run_dir, problems, q4_version=q4_version)
     f4_ok = validate_f4_close(run_dir, problems)
     cleanup_ok, resolved_batch_dir = validate_cleanup_and_ledger(run_dir, batch_dir, summary, problems)
 
@@ -1179,7 +1297,8 @@ def check_f_run(
         "batch_id": resolved_batch_dir.name if resolved_batch_dir is not None else None,
         "run_dir": str(run_dir),
         "batch_dir": str(resolved_batch_dir) if resolved_batch_dir is not None else None,
-        "q4_doc": str(q4_doc_path),
+        "q4_version": q4_version,
+        "q4_doc": str(resolved_q4_doc),
         "checks": checks,
         "details": details,
         "problems": problems,
@@ -1193,7 +1312,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--run", required=True, help="F 執行結果目錄路徑（F-YYYYMMDD-HHMMSS）")
     parser.add_argument("--batch", default=None, help="選填：批次帳冊目錄路徑（含 ledger.jsonl；省略時自 summary.json 推導）")
-    parser.add_argument("--q4-doc", default=str(DEFAULT_Q4_DOC), help="選填：Q4_第一筆任務草稿.md 路徑")
+    parser.add_argument("--q4-doc", default=None, help="選填：Q4 任務草稿文件路徑（省略時依受檢執行結果自動判斷 v3/v4）")
     parser.add_argument("--out", default=None, help="選填：將結果 JSON 寫入指定路徑")
     return parser
 
@@ -1205,14 +1324,14 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--run 不可為空白")
     if args.batch is not None and not args.batch.strip():
         parser.error("--batch 不可為空白")
-    if not args.q4_doc.strip():
+    if args.q4_doc is not None and not args.q4_doc.strip():
         parser.error("--q4-doc 不可為空白")
     if args.out is not None and not args.out.strip():
         parser.error("--out 不可為空白")
 
     run_dir = pathlib.Path(args.run).resolve()
     batch_dir = pathlib.Path(args.batch).resolve() if args.batch is not None else None
-    q4_doc_path = pathlib.Path(args.q4_doc).resolve()
+    q4_doc_path = pathlib.Path(args.q4_doc).resolve() if args.q4_doc is not None else None
     payload = check_f_run(run_dir, batch_dir=batch_dir, q4_doc_path=q4_doc_path)
     rendered = json.dumps(payload, ensure_ascii=False, indent=2)
 

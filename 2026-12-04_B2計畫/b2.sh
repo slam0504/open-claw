@@ -76,6 +76,9 @@ typeset -gi CREATE_SETTLE=10
 
 # ---------- 執行期狀態（先全部宣告，避免 set -u 在清理途中遇到未設定的變數） ----------
 typeset -g STAGE=R AUTH_FILE="" TASK_SHA256=""
+typeset -g Q4_VERSION=${B2_Q4_VERSION:-v3}
+typeset -g Q4_DOC_REL=Q4_第一筆任務草稿.md
+if [[ $Q4_VERSION == v4 ]]; then Q4_DOC_REL=Q4_第一筆任務草稿_v4.md; fi
 typeset -g RUN_ID="" WORK="" EV="" DIAG="" CHK="" STEPS="" T_OUT="" T_ERR=""
 typeset -g NAME="" CID="" NONCE="" OLLAMA_PID=""
 typeset -g BATCH_ID="" UI_EXIT=-           # 批次代號；瀏覽器程式的退出碼（沒有跑到就是 -），結束時寫進帳冊
@@ -155,8 +158,8 @@ b2sh_auth() {
   local rc=0
   local -a fp_args=() ck_args=()
   if [[ $stg == F ]]; then
-    fp_args=(--stage F)
-    ck_args=(--expected-stage F)
+    fp_args=(--stage F --q4-version $Q4_VERSION)
+    ck_args=(--expected-stage F --q4-version $Q4_VERSION)
   fi
   if ! $PY $TOOLS env-fingerprint $HERE $NODE $CHROME $MODEL_MANIFEST $IMAGE $MODEL $OLLAMA_VERSION $fp_args > $WORK/env.json 2> $T_ERR; then
     if [[ $stg == F ]]; then b2_step 前置 $step_name false "env-fingerprint 失敗：$(<$T_ERR)"; exit 64; fi
@@ -228,7 +231,7 @@ b2sh_r0() {
     if [[ ! -e $f ]]; then b2_fail 前置 $step_name "找不到 $f"; fi
   done
   if [[ $STAGE == F ]]; then
-    for f in $HERE/F階段/b2_fcheck.py $F4_CLOSE_DRIVER $HERE/Q4_第一筆任務草稿.md; do
+    for f in $HERE/F階段/b2_fcheck.py $F4_CLOSE_DRIVER $HERE/$Q4_DOC_REL; do
       if [[ ! -r $f ]]; then b2_fail 前置 $step_name "找不到或無法讀取 $f"; fi
     done
   fi
@@ -613,7 +616,7 @@ b2sh_f2() {
   b2sh_check_memory F2
   b2sh_count_messages
   local -i before=$(<$T_OUT) after=0
-  if ! $PY $TOOLS extract-q4-task $HERE/Q4_第一筆任務草稿.md $EV/F2.task.txt > $EV/F2-task-meta.json 2> $T_ERR; then
+  if ! $PY $TOOLS extract-q4-task $HERE/$Q4_DOC_REL $EV/F2.task.txt --q4-version $Q4_VERSION > $EV/F2-task-meta.json 2> $T_ERR; then
     b2_fail 串接 F2 "extract-q4-task 失敗：$(<$EV/F2-task-meta.json) $(<$T_ERR)"
   fi
   if ! $PY $TOOLS json-get $EV/F2-task-meta.json sha256 > $T_OUT 2> $T_ERR; then
@@ -669,7 +672,7 @@ b2sh_f2() {
   b2_step 串接 F2 true "瀏覽器程式已送出 Q4 任務並取得回覆；第 $tried 次讀到的工作階段紀錄（$sid）與送件端回覆核對相符；Ollama log 的 /v1/messages 成功請求由 $before 增為 $after"
 
   local -i fchk_rc=0
-  $PY $HERE/F階段/b2_fcheck.py check $EV/F2-ui/reply.txt $EV/F2-format.json --q4-doc $HERE/Q4_第一筆任務草稿.md > $EV/F2-format.stdout.txt 2> $EV/F2-format.stderr.txt || fchk_rc=$?
+  $PY $HERE/F階段/b2_fcheck.py check $EV/F2-ui/reply.txt $EV/F2-format.json --q4-doc $HERE/$Q4_DOC_REL > $EV/F2-format.stdout.txt 2> $EV/F2-format.stderr.txt || fchk_rc=$?
   if (( fchk_rc == 0 )); then
     b2_step 格式 F2-format true "Q4 回覆通過 C1–C7 全部格式檢查（見 evidence/F2-format.json）"
   elif (( fchk_rc == 1 )); then
@@ -1210,6 +1213,11 @@ if [[ ( ${1:-} != R && ${1:-} != F ) || $# -ne 1 ]]; then
   exit 64
 fi
 STAGE=$1
+if [[ $Q4_VERSION != v3 && $Q4_VERSION != v4 ]]; then
+  print -u2 "B2_Q4_VERSION 必須是 v3 或 v4，實際為：$Q4_VERSION"
+  exit 64
+fi
+if [[ $Q4_VERSION == v4 ]]; then Q4_DOC_REL=Q4_第一筆任務草稿_v4.md; else Q4_DOC_REL=Q4_第一筆任務草稿.md; fi
 if [[ $STAGE == R ]]; then
   if [[ -z ${B2_R_AUTH:-} || -z ${B2_EXECUTOR:-} ]]; then
     print -u2 "R 階段需要批次授權才能啟動：請設定 B2_R_AUTH（批次授權檔路徑）與 B2_EXECUTOR（執行者宣告）。"

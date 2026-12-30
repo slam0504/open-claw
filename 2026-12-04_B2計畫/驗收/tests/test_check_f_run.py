@@ -28,9 +28,11 @@ SCRIPT_PATH = ACCEPT_DIR / "check_f_run.py"
 TOOLS_PATH = PLAN_DIR / "b2_tools.py"
 FCHECK_PATH = PLAN_DIR / "F階段" / "b2_fcheck.py"
 Q4_DOC_PATH = PLAN_DIR / "Q4_第一筆任務草稿.md"
+Q4_V4_DOC_PATH = PLAN_DIR / "Q4_第一筆任務草稿_v4.md"
 VALID_REPLY_FIXTURE = PLAN_DIR / "F階段" / "tests" / "fixtures" / "valid_reply.txt"
 
 Q4_TASK_SHA256 = "f70772c2598851567b73251c92db56ad567870c76363bf5dee98e3c6741eb9b5"
+Q4_V4_TASK_SHA256 = "c09bb2cd8f555dd8bf3d6579d1dd785f5c8211badc6f2b45329a9cb7aa0e0aac"
 EXPECTED_MODEL = "qwen3.6:35b-mlx"
 REPO_ROOT = PLAN_DIR.parent
 HISTORICAL_RUNS_ROOT = REPO_ROOT / ".scratch" / "b2" / "runs"
@@ -45,6 +47,16 @@ EXPECTED_AUTH_FILES_F = (
     "F階段/b2_fcheck.py",
     "F階段/b2_f4_close.mjs",
     "Q4_第一筆任務草稿.md",
+)
+EXPECTED_AUTH_FILES_F_V4 = (
+    "b2.sh",
+    "b2_tools.py",
+    "清理保護最小測試/b2_cleanup_lib.zsh",
+    "ui-driver/b2_ui_driver.mjs",
+    "ui-driver/package-lock.json",
+    "F階段/b2_fcheck.py",
+    "F階段/b2_f4_close.mjs",
+    "Q4_第一筆任務草稿_v4.md",
 )
 
 
@@ -249,6 +261,7 @@ def create_valid_fixture(
     batch_id: str = DEFAULT_BATCH_ID,
     *,
     include_info_failures: bool = False,
+    q4_version: str = "v3",
 ) -> tuple[pathlib.Path, pathlib.Path]:
     run_dir = root / "runs" / run_id
     batch_dir = root / "batches" / batch_id
@@ -268,11 +281,14 @@ def create_valid_fixture(
 
     session_key = "agent:probe:acp:12345678-1234-4123-8123-1234567890ab"
     session_id = "11111111-2222-4333-8444-555555555555"
+    q4_doc = Q4_V4_DOC_PATH if q4_version == "v4" else Q4_DOC_PATH
+    task_sha256 = Q4_V4_TASK_SHA256 if q4_version == "v4" else Q4_TASK_SHA256
+    expected_auth_files = EXPECTED_AUTH_FILES_F_V4 if q4_version == "v4" else EXPECTED_AUTH_FILES_F
 
     # 使用真實 b2_tools.py extract-q4-task 產出 evidence/F2.task.txt
     task_file = ev_dir / "F2.task.txt"
     ext = subprocess.run(
-        [sys.executable, "-I", "-B", str(TOOLS_PATH), "extract-q4-task", str(Q4_DOC_PATH), str(task_file)],
+        [sys.executable, "-I", "-B", str(TOOLS_PATH), "extract-q4-task", str(q4_doc), str(task_file), "--q4-version", q4_version],
         capture_output=True,
         text=True,
         timeout=15,
@@ -280,6 +296,8 @@ def create_valid_fixture(
     if ext.returncode != 0:
         raise RuntimeError(f"extract-q4-task failed: {ext.stdout} {ext.stderr}")
     task_text = task_file.read_text(encoding="utf-8")
+    if q4_version == "v4":
+        (ev_dir / "F2-task-meta.json").write_text(ext.stdout, encoding="utf-8")
 
     # 使用真實 F階段/tests/fixtures/valid_reply.txt 並執行 b2_fcheck 產出 F2-format.json
     reply_bytes = VALID_REPLY_FIXTURE.read_bytes()
@@ -287,7 +305,7 @@ def create_valid_fixture(
     (f2_ui / "reply.txt").write_bytes(reply_bytes)
 
     b2_fcheck = _load_b2_fcheck()
-    charset, csha, q4sha = b2_fcheck.load_q4_charset(Q4_DOC_PATH)
+    charset, csha, q4sha = b2_fcheck.load_q4_charset(q4_doc)
     fmt_obj = b2_fcheck.evaluate_reply(reply_bytes, charset, csha, q4sha)
     (ev_dir / "F2-format.json").write_text(
         json.dumps(fmt_obj, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -297,20 +315,34 @@ def create_valid_fixture(
         json.dumps(build_valid_summary(run_id, batch_id), ensure_ascii=False, indent=1) + "\n",
         encoding="utf-8",
     )
+    env_payload = {
+        "stage": "F",
+        "files": {rel: f"{idx:064x}" for idx, rel in enumerate(expected_auth_files, start=1)},
+        "environment": {"model": "qwen3.6:35b-mlx"},
+        "env_id": "e" * 16,
+    }
+    if q4_version == "v4":
+        env_payload["q4_version"] = "v4"
     (run_dir / "env.json").write_text(
-        json.dumps(
-            {
-                "stage": "F",
-                "files": {rel: f"{idx:064x}" for idx, rel in enumerate(EXPECTED_AUTH_FILES_F, start=1)},
-                "environment": {"model": "qwen3.6:35b-mlx"},
-                "env_id": "e" * 16,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        + "\n",
+        json.dumps(env_payload, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
+    if q4_version == "v4":
+        (run_dir / "auth.json").write_text(
+            json.dumps(
+                {
+                    "stage": "F",
+                    "q4_version": "v4",
+                    "batch_id": batch_id,
+                    "files": env_payload["files"],
+                    "environment": env_payload["environment"],
+                },
+                ensure_ascii=False,
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
     (run_dir / "steps.jsonl").write_text(
         "\n".join(json.dumps(r, ensure_ascii=False) for r in build_valid_steps(include_info_failures=include_info_failures)) + "\n",
         encoding="utf-8",
@@ -333,7 +365,7 @@ def create_valid_fixture(
             "spawn": {"session_key": session_key},
             "task": {
                 "nonce": None,
-                "task_sha256": Q4_TASK_SHA256,
+                "task_sha256": task_sha256,
                 "acpx_session_id": session_id,
                 "acpx_record_id": session_key,
             },
@@ -1163,6 +1195,66 @@ class TestCheckFRun(unittest.TestCase):
             self.assertTrue(all(data["checks"].values()))
             self.assertEqual(data["problems"], [])
             self.assertIn("uncertainty_note", data.get("details", {}).get("ollama_log", {}))
+
+    # @bdd-scenario: UC-41
+    def test_uc41_v4_f_run_passes_and_rejects_mismatches(self):
+        with self.subTest(case="valid_v4_run_passes"):
+            sub = self.tmp / "uc41-v4-ok"
+            run_dir, batch_dir = create_valid_fixture(sub, q4_version="v4")
+            rc, data, stderr = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+            self.assertEqual(rc, 0, f"stderr={stderr} data={data}")
+            self.assertTrue(data["ok"])
+            self.assertEqual(data["q4_version"], "v4")
+            self.assertEqual(data["q4_doc"], str(Q4_V4_DOC_PATH.resolve()))
+            self.assertTrue(all(data["checks"].values()))
+            self.assertEqual(data["problems"], [])
+
+        with self.subTest(case="v4_task_meta_with_v3_env_fails"):
+            sub = self.tmp / "uc41-v4-meta-v3-env"
+            run_dir, batch_dir = create_valid_fixture(sub, q4_version="v4")
+            env_p = run_dir / "env.json"
+            env_d = json.loads(env_p.read_text(encoding="utf-8"))
+            env_d["files"].pop("Q4_第一筆任務草稿_v4.md", None)
+            env_d["files"]["Q4_第一筆任務草稿.md"] = "9" * 64
+            env_p.write_text(json.dumps(env_d, ensure_ascii=False), encoding="utf-8")
+            rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+            self.assertEqual(rc, 1)
+            self.assertFalse(data["ok"])
+            self.assertFalse(data["checks"]["run_and_summary"])
+
+        with self.subTest(case="v4_env_with_v3_task_fails"):
+            sub = self.tmp / "uc41-v4-env-v3-task"
+            run_dir, batch_dir = create_valid_fixture(sub, q4_version="v4")
+            v3_task = run_dir / "evidence" / "F2.task.txt"
+            subprocess.run(
+                [sys.executable, "-I", "-B", str(TOOLS_PATH), "extract-q4-task", str(Q4_DOC_PATH), str(v3_task)],
+                check=True,
+                capture_output=True,
+            )
+            rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+            self.assertEqual(rc, 1)
+            self.assertFalse(data["ok"])
+            self.assertFalse(data["checks"]["evidence_and_reply"])
+
+        with self.subTest(case="v4_run_with_explicit_v3_q4_doc_fails"):
+            sub = self.tmp / "uc41-v4-explicit-v3-doc"
+            run_dir, batch_dir = create_valid_fixture(sub, q4_version="v4")
+            rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir), "--q4-doc", str(Q4_DOC_PATH))
+            self.assertEqual(rc, 1)
+            self.assertFalse(data["ok"])
+            self.assertFalse(data["checks"]["format_c1_c7"])
+
+        with self.subTest(case="v4_auth_missing_q4_version_fails"):
+            sub = self.tmp / "uc41-v4-auth-no-ver"
+            run_dir, batch_dir = create_valid_fixture(sub, q4_version="v4")
+            auth_p = run_dir / "auth.json"
+            auth_d = json.loads(auth_p.read_text(encoding="utf-8"))
+            auth_d.pop("q4_version", None)
+            auth_p.write_text(json.dumps(auth_d, ensure_ascii=False), encoding="utf-8")
+            rc, data, _ = run_cli("--run", str(run_dir), "--batch", str(batch_dir))
+            self.assertEqual(rc, 1)
+            self.assertFalse(data["ok"])
+            self.assertFalse(data["checks"]["run_and_summary"])
 
 
 if __name__ == "__main__":

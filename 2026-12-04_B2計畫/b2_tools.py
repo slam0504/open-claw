@@ -12,8 +12,8 @@
       sqlite       附加路徑＝檢查用的副本目錄（不可已存在）；要找到 openclaw-agent.sqlite、integrity_check 回 ok、代碼在資料列內。
                    只到候選證據（輸出 candidate_only）：任何資料表含有代碼都會成立，不能證明是本次工作階段的紀錄
       claude-jsonl 代碼在 .jsonl 的 JSON 物件行內
-  extract-q4-task <q4_doc_path> <out_task_txt>
-                                                 動態解析 Q4 第 1、2 節並驗證長度 611 與 SHA-256 後寫出任務全文
+  extract-q4-task <q4_doc_path> <out_task_txt> [--q4-version v3|v4]
+                                                 動態解析 Q4 第 1、2 節並驗證長度（v3=611／v4=718）與 SHA-256 後寫出任務全文
   check-f-close <close_out_json> <top_txt> <proc_txt> [--top-rc <int>] [--proc-rc <int>]
                                                  F4 回收檢查：驗證 Control UI（webchat）b2_f4_close.mjs 輸出成功且容器無 claude／acpx／Z 殭屍程序
   find-acp-session <sessions.json>               找出唯一的 ACP 工作階段 key
@@ -26,11 +26,12 @@
   check-gateway-reply <trajectory_root> <nonce> <ui_reply_file> <session_key> <ui_result_json> [--match-task-file <task.txt>] [--task-sha256 <hex>]
                                                  R4-reply／F3-reply：依匯出格式辨識本次工作階段、本次回合的 assistant 回覆全文，與送件端回覆（正規化後）相等
   scan-token <token_file> <路徑...>              唯讀，以位元組比對列出含 token 的檔案（目錄遞迴）；0 沒有、3 有、2 token 太短或路徑都不存在
-  env-fingerprint <plan_dir> <node_bin> <chrome_bin> <model_manifest> <image> <model> <ollama_version> [--stage R|F]
+  env-fingerprint <plan_dir> <node_bin> <chrome_bin> <model_manifest> <image> <model> <ollama_version> [--stage R|F] [--q4-version v3|v4]
                                                  印出五個（F 階段八個）檔案的雜湊、環境版本與 env_id
-  auth-draft <env_json> [--stage R|F]            印出授權檔草稿（核准欄位留空）
+  auth-draft <env_json> [--stage R|F] [--q4-version v3|v4]
+                                                 印出授權檔草稿（核准欄位留空）
   auth-stage <auth_file>                         印出授權檔的 stage（省略視為 R）
-  auth-check <auth_file> <env_json> <batches_dir> <run_id> <executor> [--stage R|F] [--expected-stage R|F]
+  auth-check <auth_file> <env_json> <batches_dir> <run_id> <executor> [--stage R|F] [--expected-stage R|F] [--q4-version v3|v4]
                                                  每次執行前的授權檢查；通過才在批次帳冊附加開始紀錄（檔案鎖內完成）
   auth-close <batches_dir> <batch_id> <run_id> <orig> <final> <cleanup_failed> <ui_exit> <summary_json> [--stage R|F]
                                                  在批次帳冊附加結束紀錄，並決定是否停止批次
@@ -56,6 +57,13 @@ MASK = b"<MASKED_TOKEN>"
 R5_EXIT = 99
 Q4_EXPECTED_LEN = 611
 Q4_EXPECTED_SHA256 = "f70772c2598851567b73251c92db56ad567870c76363bf5dee98e3c6741eb9b5"
+Q4_V4_EXPECTED_LEN = 718
+Q4_V4_EXPECTED_SHA256 = "c09bb2cd8f555dd8bf3d6579d1dd785f5c8211badc6f2b45329a9cb7aa0e0aac"
+Q4_VERSIONS = {
+    "v3": {"doc": "Q4_第一筆任務草稿.md", "len": Q4_EXPECTED_LEN, "sha256": Q4_EXPECTED_SHA256},
+    "v4": {"doc": "Q4_第一筆任務草稿_v4.md", "len": Q4_V4_EXPECTED_LEN, "sha256": Q4_V4_EXPECTED_SHA256},
+}
+VALID_Q4_VERSIONS = tuple(Q4_VERSIONS.keys())
 HEX64_LOWER_RE = re.compile(r"^[0-9a-f]{64}$")
 VALID_STAGES = ("R", "F")
 
@@ -112,13 +120,27 @@ def _extract_numbered_section_text_blocks(doc_text):
     return sections
 
 
-def extract_q4_task(q4_doc_path, out_task_txt):
-    """動態解析 Q4 第 1、2 節 text 區塊，強制驗證長度 611 與 UTF-8 SHA-256 後寫出。"""
+def extract_q4_task(*raw_args):
+    """動態解析 Q4 第 1、2 節 text 區塊，依版本驗證長度與 UTF-8 SHA-256 後寫出。"""
+    try:
+        pos, opts = _parse_flags(list(raw_args), {"--q4-version"})
+    except ValueError as e:
+        print(f"extract-q4-task 參數錯誤：{e}", file=sys.stderr)
+        return 2
+    if len(pos) != 2:
+        print(__doc__, file=sys.stderr)
+        return 2
+    q4_version = opts.get("--q4-version", "v3")
+    if q4_version not in Q4_VERSIONS:
+        print(f"extract-q4-task：--q4-version 必須是 {' 或 '.join(VALID_Q4_VERSIONS)}，實際 {q4_version!r}", file=sys.stderr)
+        return 2
+    q4_doc_path, out_task_txt = pos
+    spec = Q4_VERSIONS[q4_version]
     problems = []
     try:
         doc_text = pathlib.Path(q4_doc_path).read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as e:
-        print(json.dumps({"ok": False, "problems": [f"無法讀取 Q4 文件：{e}"]}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "q4_version": q4_version, "problems": [f"無法讀取 Q4 文件：{e}"]}, ensure_ascii=False))
         return 1
     sections = _extract_numbered_section_text_blocks(doc_text)
     b1 = sections.get(1, [])
@@ -128,22 +150,22 @@ def extract_q4_task(q4_doc_path, out_task_txt):
     if len(b2) != 1:
         problems.append(f"Q4 第 2 節應恰好包含 1 個 text 程式碼區塊，實際為 {len(b2)} 個")
     if problems:
-        print(json.dumps({"ok": False, "problems": problems}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "q4_version": q4_version, "problems": problems}, ensure_ascii=False))
         return 1
     task_text = b1[0] + "\n" + b2[0]
     char_len = len(task_text)
     got_sha = sha256_text(task_text)
-    if char_len != Q4_EXPECTED_LEN:
-        problems.append(f"Q4 任務全文長度應為 {Q4_EXPECTED_LEN} 字元，實際為 {char_len}")
-    if got_sha != Q4_EXPECTED_SHA256:
-        problems.append(f"Q4 任務全文 UTF-8 SHA-256 應為 {Q4_EXPECTED_SHA256}，實際為 {got_sha}")
+    if char_len != spec["len"]:
+        problems.append(f"Q4 ({q4_version}) 任務全文長度應為 {spec['len']} 字元，實際為 {char_len}")
+    if got_sha != spec["sha256"]:
+        problems.append(f"Q4 ({q4_version}) 任務全文 UTF-8 SHA-256 應為 {spec['sha256']}，實際為 {got_sha}")
     if problems:
-        print(json.dumps({"ok": False, "char_len": char_len, "sha256": got_sha, "problems": problems}, ensure_ascii=False))
+        print(json.dumps({"ok": False, "q4_version": q4_version, "char_len": char_len, "sha256": got_sha, "problems": problems}, ensure_ascii=False))
         return 1
     out_p = pathlib.Path(out_task_txt)
     out_p.parent.mkdir(parents=True, exist_ok=True)
     out_p.write_bytes(task_text.encode("utf-8"))
-    print(json.dumps({"ok": True, "char_len": char_len, "sha256": got_sha}, ensure_ascii=False))
+    print(json.dumps({"ok": True, "q4_version": q4_version, "char_len": char_len, "sha256": got_sha}, ensure_ascii=False))
     return 0
 
 
@@ -1141,6 +1163,15 @@ def scan_token(token_file, *paths):
 
 AUTH_FILES = ["b2.sh", "b2_tools.py", "清理保護最小測試/b2_cleanup_lib.zsh", "ui-driver/b2_ui_driver.mjs", "ui-driver/package-lock.json"]
 AUTH_FILES_F = AUTH_FILES + ["F階段/b2_fcheck.py", "F階段/b2_f4_close.mjs", "Q4_第一筆任務草稿.md"]
+
+
+def auth_files_for(stage, q4_version="v3"):
+    """依階段與 Q4 版本回傳應鎖定的授權檔案清單。"""
+    if q4_version not in Q4_VERSIONS:
+        raise ValueError(f"不支援的 q4_version：{q4_version!r}")
+    if stage == "F":
+        return AUTH_FILES + ["F階段/b2_fcheck.py", "F階段/b2_f4_close.mjs", Q4_VERSIONS[q4_version]["doc"]]
+    return AUTH_FILES
 ENV_KEYS = ["node", "chrome", "playwright_core", "playwright_core_tree_sha256", "image", "model", "model_manifest_sha256", "ollama"]
 ID_RE = re.compile(r"[A-Za-z0-9._-]+")
 
@@ -1188,7 +1219,7 @@ def run_version(argv):
 
 def env_fingerprint(*raw_args):
     try:
-        pos, opts = _parse_flags(list(raw_args), {"--stage"})
+        pos, opts = _parse_flags(list(raw_args), {"--stage", "--q4-version"})
     except ValueError as e:
         print(f"env-fingerprint 參數錯誤：{e}", file=sys.stderr)
         return 2
@@ -1199,8 +1230,12 @@ def env_fingerprint(*raw_args):
     if stage not in VALID_STAGES:
         print(f"env-fingerprint：--stage 必須是 R 或 F，實際 {stage!r}", file=sys.stderr)
         return 2
+    q4_version = opts.get("--q4-version", "v3")
+    if q4_version not in Q4_VERSIONS:
+        print(f"env-fingerprint：--q4-version 必須是 {' 或 '.join(VALID_Q4_VERSIONS)}，實際 {q4_version!r}", file=sys.stderr)
+        return 2
     plan_dir, node_bin, chrome_bin, model_manifest, image, model, ollama = pos
-    target_files = AUTH_FILES_F if stage == "F" else AUTH_FILES
+    target_files = auth_files_for(stage, q4_version)
     try:
         plan = pathlib.Path(plan_dir)
         files = {rel: sha256(plan / rel) for rel in target_files}
@@ -1222,7 +1257,10 @@ def env_fingerprint(*raw_args):
         return 1
     out = {"files": files, "environment": environment, "env_id": compute_env_id(files, environment)}
     if stage == "F":
-        out = {"stage": "F", **out}
+        if q4_version == "v4":
+            out = {"stage": "F", "q4_version": "v4", **out}
+        else:
+            out = {"stage": "F", **out}
     print(json.dumps(out, ensure_ascii=False))
     return 0
 
@@ -1244,7 +1282,7 @@ def load_env(env_json, problems):
 
 def auth_draft(*raw_args):
     try:
-        pos, opts = _parse_flags(list(raw_args), {"--stage"})
+        pos, opts = _parse_flags(list(raw_args), {"--stage", "--q4-version"})
     except ValueError as e:
         print(f"auth-draft 參數錯誤：{e}", file=sys.stderr)
         return 2
@@ -1255,20 +1293,30 @@ def auth_draft(*raw_args):
     if stage not in VALID_STAGES:
         print(f"auth-draft：--stage 必須是 R 或 F，實際 {stage!r}", file=sys.stderr)
         return 2
+    q4_version = opts.get("--q4-version", "v3")
+    if q4_version not in Q4_VERSIONS:
+        print(f"auth-draft：--q4-version 必須是 {' 或 '.join(VALID_Q4_VERSIONS)}，實際 {q4_version!r}", file=sys.stderr)
+        return 2
     env_json = pos[0]
     problems = []
     env = load_env(env_json, problems)
     if env is None or problems:
         print("auth-draft 失敗：" + "；".join(problems), file=sys.stderr)
         return 1
-    want_files = AUTH_FILES_F if stage == "F" else AUTH_FILES
+    want_files = auth_files_for(stage, q4_version)
     if set(env["files"]) != set(want_files):
-        print(f"auth-draft 失敗：env.json 的 files 與階段 {stage} 所需清單不符", file=sys.stderr)
+        print(f"auth-draft 失敗：env.json 的 files 與階段 {stage}（{q4_version}）所需清單不符", file=sys.stderr)
+        return 1
+    if stage == "F" and env.get("q4_version") not in (None, q4_version):
+        print(f"auth-draft 失敗：env.json 的 q4_version ({env.get('q4_version')!r}) 與 --q4-version {q4_version!r} 不符", file=sys.stderr)
         return 1
     draft = {"batch_id": "", "approval_text": "", "approved_by": "", "approved_at": "", "valid_from": "", "valid_until": "",
              "max_runs": 0, "executor": "", "stop_conditions": [], "files": env["files"], "environment": env["environment"]}
     if stage == "F":
-        draft = {"stage": "F", **draft}
+        if q4_version == "v4":
+            draft = {"stage": "F", "q4_version": "v4", **draft}
+        else:
+            draft = {"stage": "F", **draft}
     print(json.dumps(draft, ensure_ascii=False))
     return 0
 
@@ -1307,8 +1355,15 @@ def parse_tz_time(v, name, problems):
     return d
 
 
-def check_auth_fields(auth, problems, expected_files=AUTH_FILES):
+def check_auth_fields(auth, problems, expected_files=AUTH_FILES, expected_stage="R", q4_version="v3"):
     """欄位齊全與型別；回傳（valid_from, valid_until）。"""
+    if expected_stage == "F":
+        if q4_version == "v4":
+            if auth.get("q4_version") != "v4":
+                problems.append(f"F 階段 v4 授權檔必填 \"q4_version\": \"v4\"，實際 {auth.get('q4_version')!r}")
+        elif q4_version == "v3":
+            if auth.get("q4_version") not in (None, "v3"):
+                problems.append(f"F 階段 v3 不接受授權檔 q4_version={auth.get('q4_version')!r}，禁止混用版本")
     for k in ("batch_id", "approval_text", "approved_by", "approved_at", "valid_from", "valid_until", "max_runs", "executor",
               "stop_conditions", "files", "environment"):
         if k not in auth:
@@ -1391,7 +1446,7 @@ def now_local():
 
 def auth_check(*raw_args):
     try:
-        pos, opts = _parse_flags(list(raw_args), {"--stage", "--expected-stage"})
+        pos, opts = _parse_flags(list(raw_args), {"--stage", "--expected-stage", "--q4-version"})
     except ValueError as e:
         print(f"auth-check 參數錯誤：{e}", file=sys.stderr)
         return 2
@@ -1407,8 +1462,12 @@ def auth_check(*raw_args):
     if expected_stage not in VALID_STAGES:
         print(f"auth-check：stage 必須是 R 或 F，實際 {expected_stage!r}", file=sys.stderr)
         return 2
+    q4_version = opts.get("--q4-version", "v3")
+    if q4_version not in Q4_VERSIONS:
+        print(f"auth-check：--q4-version 必須是 {' 或 '.join(VALID_Q4_VERSIONS)}，實際 {q4_version!r}", file=sys.stderr)
+        return 2
     auth_file, env_json, batches_dir, run_id, executor = pos
-    expected_files = AUTH_FILES_F if expected_stage == "F" else AUTH_FILES
+    expected_files = auth_files_for(expected_stage, q4_version)
 
     problems = []
     stage_mismatch = False
@@ -1438,7 +1497,7 @@ def auth_check(*raw_args):
             if actual_stage != expected_stage:
                 stage_mismatch = True
                 problems.append(f"授權檔 stage ({actual_stage}) 與目標階段 ({expected_stage}) 不符，禁止混用")
-        vf, vu = check_auth_fields(auth, problems, expected_files=expected_files)
+        vf, vu = check_auth_fields(auth, problems, expected_files=expected_files, expected_stage=expected_stage, q4_version=q4_version)
         if isinstance(auth.get("executor"), str) and auth["executor"] != executor:
             problems.append(f"執行者 {executor!r} 與授權檔的 executor {auth['executor']!r} 不同")
         if env is not None:
@@ -2027,12 +2086,12 @@ def json_get(path, key):
 COMMANDS = {
     "make-config": (make_config, 3), "check-messages": (check_messages, 2), "check-doctor": (check_doctor, 2),
     "check-session-create": (check_session_create, 2),
-    "extract-q4-task": (extract_q4_task, 2),
     "find-acp-session": (find_acp_session, 1), "verify-tree": (verify_tree, 2),
     "auth-stage": (auth_stage, 1), "json-get": (json_get, 2),
 }
 
 FLEX_COMMANDS = {
+    "extract-q4-task": extract_q4_task,
     "summary": summary,
     "check-turn": check_turn,
     "check-gateway-reply": check_gateway_reply,
